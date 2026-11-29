@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import GameCard from "./components/GameCard";
@@ -27,8 +27,14 @@ function Clock() {
   const { theme } = useTheme();
   
   useEffect(() => {
-    const t = setInterval(() => setTime(new Date()), 1000);
-    return () => clearInterval(t);
+    let t: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const now = new Date();
+      setTime(now);
+      t = setTimeout(tick, 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()));
+    };
+    tick();
+    return () => clearTimeout(t);
   }, []);
   
   return (
@@ -48,6 +54,10 @@ export default function App() {
   const [catIdx, setCatIdx]             = useState(1); // Default to "Game"
   const [launching, setLaunching]       = useState(false);
   const [runningGames, setRunningGames] = useState<Set<string>>(new Set());
+  const [paused, setPaused]             = useState(false);
+  const mouseFrame = useRef<number | null>(null);
+  const mousePos = useRef({ x: 0, y: 0 });
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   const scanGames = useCallback(async () => {
     setLoading(true);
@@ -71,7 +81,7 @@ export default function App() {
     }
   };
 
-  const launchGame = async (path: string) => {
+  const launchGame = useCallback(async (path: string) => {
     if (launching) return;
     
     if (runningGames.has(path)) {
@@ -87,7 +97,7 @@ export default function App() {
     } finally { 
       setTimeout(() => setLaunching(false), 1000); 
     }
-  };
+  }, [launching, runningGames]);
 
   const handleKey = useCallback((e: KeyboardEvent) => {
     let maxIdx = 0;
@@ -99,6 +109,7 @@ export default function App() {
       maxIdx = Object.keys(themes).length - 1;
     }
 
+    if (e.key.startsWith("Arrow")) e.preventDefault();
     if (e.key === "ArrowUp")    setSelectedIdx(i => Math.max(0, i - 1));
     if (e.key === "ArrowDown")  setSelectedIdx(i => Math.min(maxIdx, i + 1));
     
@@ -111,7 +122,7 @@ export default function App() {
       setSelectedIdx(0);
     }
     
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !e.repeat) {
       if (activeId === "game" && games[selectedIdx]) {
         launchGame(games[selectedIdx].path);
       } else if (activeId === "settings") {
@@ -119,19 +130,46 @@ export default function App() {
         if (themeId) setTheme(themeId);
       }
     }
-  }, [games, selectedIdx, catIdx, launching, setTheme]);
+  }, [games, selectedIdx, catIdx, launchGame, setTheme]);
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
     const target = e.currentTarget as HTMLElement;
     const rect = target.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    
-    window.requestAnimationFrame(() => {
-      target.style.setProperty("--mouse-x", `${x}px`);
-      target.style.setProperty("--mouse-y", `${y}px`);
+    mousePos.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    if (mouseFrame.current !== null) return;
+
+    mouseFrame.current = window.requestAnimationFrame(() => {
+      mouseFrame.current = null;
+      target.style.setProperty("--mouse-x", `${mousePos.current.x}px`);
+      target.style.setProperty("--mouse-y", `${mousePos.current.y}px`);
     });
   }, []);
+
+  useEffect(() => () => {
+    if (mouseFrame.current !== null) cancelAnimationFrame(mouseFrame.current);
+  }, []);
+
+  // Keep selection in range when the game list shrinks.
+  useEffect(() => {
+    if (CATEGORIES[catIdx].id === "game" && selectedIdx > 0 && selectedIdx >= games.length) {
+      setSelectedIdx(Math.max(0, games.length - 1));
+    }
+  }, [games.length, catIdx, selectedIdx]);
+
+  // Stop background video/animations while the launcher is hidden or a game
+  // window has focus, so the launcher doesn't compete with the emulator for CPU.
+  useEffect(() => {
+    const update = () => setPaused(document.hidden || !document.hasFocus());
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("blur", update);
+    window.addEventListener("focus", update);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("blur", update);
+      window.removeEventListener("focus", update);
+    };
+  }, []);
+
 
   useEffect(() => {
     window.addEventListener("keydown", handleKey);
@@ -139,40 +177,46 @@ export default function App() {
   }, [handleKey]);
 
   useEffect(() => {
-    let unlistenStart: any;
-    let unlistenExit: any;
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
 
     const setupListeners = async () => {
       try {
         const initialRunning: string[] = await invoke("get_running_games");
-        setRunningGames(new Set(initialRunning));
+        if (!cancelled) setRunningGames(new Set(initialRunning));
       } catch (e) { console.error("[App] get_running_games failed:", e); }
 
-      unlistenStart = await listen<string>("game-started", (event) => {
-        setRunningGames(prev => {
-          const next = new Set(prev);
-          next.add(event.payload);
-          return next;
-        });
+      const unlistenStart = await listen<string>("game-started", (event) => {
+        setRunningGames(prev => new Set(prev).add(event.payload));
       });
 
-      unlistenExit = await listen<string>("game-exited", (event) => {
+      // The backend reports the updated playtime, so patch it in place
+      // instead of rescanning (and re-reading every JAR) on each exit.
+      const unlistenExit = await listen<{ path: string; playtime: number }>("game-exited", (event) => {
+        const { path, playtime } = event.payload;
         setRunningGames(prev => {
           const next = new Set(prev);
-          next.delete(event.payload);
+          next.delete(path);
           return next;
         });
-        scanGames(); 
+        if (playtime > 0) {
+          setGames(prev => prev.map(g => g.path === path ? { ...g, playtime } : g));
+        }
       });
+
+      // If the effect was torn down while we were awaiting, unlisten now
+      // rather than leaking (StrictMode double-mounts hit this every time).
+      if (cancelled) { unlistenStart(); unlistenExit(); }
+      else unlisteners.push(unlistenStart, unlistenExit);
     };
 
     setupListeners();
 
     return () => {
-      if (unlistenStart) unlistenStart();
-      if (unlistenExit) unlistenExit();
+      cancelled = true;
+      unlisteners.forEach(u => u());
     };
-  }, [scanGames]);
+  }, []);
 
   useEffect(() => { scanGames(); }, [scanGames]);
 
@@ -180,6 +224,13 @@ export default function App() {
     const raw = theme.assets?.videoBackground;
     return raw ? (raw.startsWith("/") ? raw : convertFileSrc(raw)) : null;
   }, [theme.assets?.videoBackground]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (paused) v.pause();
+    else v.play().catch(() => {});
+  }, [paused, videoUrl]);
 
   if (themeLoading) {
     return (
@@ -194,7 +245,7 @@ export default function App() {
   const arcs = [340, 420, 500, 580, 660, 740, 820];
 
   return (
-    <div style={{ background: "#000", minHeight: "100vh" }}>
+    <div className={paused ? "anim-paused" : undefined} style={{ background: "#000", minHeight: "100vh" }}>
       <AnimatePresence mode="wait">
         <motion.div
           key={theme.id}
@@ -213,6 +264,7 @@ export default function App() {
           {/* ── Video background ── */}
           {videoUrl && (
             <video
+              ref={videoRef}
               autoPlay
               loop
               muted
@@ -379,7 +431,7 @@ export default function App() {
                     <theme.icons.loading size={48} strokeWidth={1} color="white" />
                   </div>
                 ) : selectedGame.icon ? (
-                  <img src={selectedGame.icon} className="w-32 h-32 object-contain" />
+                  <img src={selectedGame.icon} alt={selectedGame.name} className="w-32 h-32 object-contain" />
                 ) : (
                   <theme.icons.game size={72} strokeWidth={1} color="white" style={{ opacity: 0.2 }} />
                 )}

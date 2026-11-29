@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, ReactNode, useEffect, useRef } from "react";
+import React, { createContext, useContext, useState, ReactNode, useEffect, useRef, useCallback, useMemo } from "react";
 import { Theme, XMB_THEME, themes } from "./themes";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
@@ -52,23 +52,25 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     initTheme();
   }, []);
 
-  const handleSetTheme = async (id: string) => {
-    if (themes[id]) {
-      const newTheme = themes[id];
-      setCurrentTheme(newTheme);
-      
-      try {
-        const library: any = await invoke("get_library_data");
-        library.active_theme = id;
-        await invoke("save_library_data", { data: library });
-      } catch (e) {
-        console.error("Failed to persist theme choice:", e);
-      }
+  const handleSetTheme = useCallback(async (id: string) => {
+    if (!themes[id]) return;
+    setCurrentTheme(themes[id]);
+    try {
+      // Dedicated command: a get/save round-trip of the whole library here
+      // would race with (and overwrite) playtime/favorite updates.
+      await invoke("set_active_theme", { themeId: id });
+    } catch (e) {
+      console.error("Failed to persist theme choice:", e);
     }
-  };
+  }, []);
+
+  const value = useMemo(
+    () => ({ theme: currentTheme, setTheme: handleSetTheme, isLoading }),
+    [currentTheme, handleSetTheme, isLoading],
+  );
 
   return (
-    <ThemeContext.Provider value={{ theme: currentTheme, setTheme: handleSetTheme, isLoading }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );
