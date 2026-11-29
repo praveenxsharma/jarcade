@@ -60,7 +60,7 @@ export const XMB_THEME: Theme = {
     empty: Box,
   },
   animations: {
-    cardHover: "hover:scale(1.06) transition-transform duration-300",
+    cardHover: "transition-transform duration-300",
     selectionPulse: "animate-selection-pulse",
   },
   transitions: {
@@ -130,7 +130,7 @@ export const XMB_WAVE: Theme = {
     empty: Box,
   },
   animations: {
-    cardHover: "hover:scale(1.06) transition-transform duration-300",
+    cardHover: "transition-transform duration-300",
     selectionPulse: "animate-selection-pulse",
   },
   transitions: {

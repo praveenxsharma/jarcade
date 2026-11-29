@@ -1,8 +1,6 @@
+/* Fonts are bundled (see main.tsx) so the launcher renders correctly offline.
+   SCE font isn't available — Rajdhani / Exo 2 are the closest match. */
 @import "tailwindcss";
-@import url('https://fonts.googleapis.com/css2?family=SCE-PS3:wght@400;700&display=swap');
-
-/* SCE font won't load externally — use closest match */
-@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@300;400;500;600;700&family=Exo+2:wght@100;200;300;400&display=swap');
 
 @theme {
   --color-brand: #0070d1;
