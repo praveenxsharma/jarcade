@@ -30,3 +30,6 @@ src-tauri/rms/
 emulator/bin/
 src-tauri/target/
 *.zip
+
+# Built from the tracked FreeJ2ME Java sources
+src-tauri/resources/freej2me.jar
