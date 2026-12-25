@@ -109,7 +109,11 @@ public class FreeJ2ME
 		{
 			public void run()
 			{
-				lcd.paint(lcd.getGraphics());
+				Graphics frame = lcd.getGraphics();
+				if (frame != null) {
+					try { lcd.paint(frame); }
+					finally { frame.dispose(); }
+				}
 			}
 		});
 
@@ -475,6 +479,8 @@ public class FreeJ2ME
 
 		public void updateScale(int vw, int vh)
 		{
+			vw = Math.max(1, vw);
+			vh = Math.max(1, vh);
 			cx = (this.getWidth()-vw)/2;
 			cy = (this.getHeight()-vh)/2;
 			cw = vw;
@@ -487,7 +493,7 @@ public class FreeJ2ME
 		{
 			try
 			{
-				Graphics2D cgc = (Graphics2D)this.getGraphics();
+				if (g == null) return;
 				if (config.isRunning)
 				{
 					if(!rotateDisplay)
@@ -509,9 +515,12 @@ public class FreeJ2ME
 					else
 					{
 						// Rotate the FB 90 degrees counterclockwise with an adjusted pivot
-						cgc.rotate(Math.toRadians(-90), ch/2, ch/2);
-						// Draw the rotated FB with adjusted cy and cx values
-						cgc.drawImage(Mobile.getPlatform().getLCD(), 0, cx, ch, cw, null);
+						Graphics2D rotated = (Graphics2D) g.create();
+						try {
+							rotated.translate(cx, cy + ch);
+							rotated.rotate(-Math.PI / 2);
+							rotated.drawImage(Mobile.getPlatform().getLCD(), 0, 0, ch, cw, null);
+						} finally { rotated.dispose(); }
 					}
 
 					if(limitFPS>0)
