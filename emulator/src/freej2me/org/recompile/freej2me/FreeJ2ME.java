@@ -100,6 +100,12 @@ public class FreeJ2ME
 
 		lcd = new LCD();
 		lcd.setFocusable(true);
+		lcd.addFocusListener(new FocusAdapter() {
+			public void focusLost(FocusEvent event) {
+				java.util.Arrays.fill(pressedKeys, false);
+				Mobile.getPlatform().resetKeyStates();
+			}
+		});
 		main.add(lcd);
 
 		config = new Config();
