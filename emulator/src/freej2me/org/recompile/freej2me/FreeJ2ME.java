@@ -33,7 +33,11 @@ public class FreeJ2ME
 {
 	public static void main(String args[])
 	{
-		FreeJ2ME app = new FreeJ2ME(args);
+		try { new FreeJ2ME(args); }
+		catch (RuntimeException e) {
+			e.printStackTrace();
+			System.exit(1);
+		}
 	}
 
 	private Frame main;
@@ -307,7 +311,7 @@ public class FreeJ2ME
 		}
 		else
 		{
-			System.out.println("Couldn't load jar...");
+			throw new IllegalStateException("Could not load game JAR");
 		}
 	}
 

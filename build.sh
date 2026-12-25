@@ -13,6 +13,7 @@ find emulator/tests -type f -name '*.java' | LC_ALL=C sort > "$work/tests"
 mkdir -p "$work/tests-classes"
 javac --release 8 -encoding UTF-8 -cp "$work/classes" -d "$work/tests-classes" @"$work/tests"
 java -Djava.awt.headless=true -cp "$work/classes:$work/tests-classes" org.recompile.mobile.KeyStateTest
+java -Djava.awt.headless=true -cp "$work/classes:$work/tests-classes" org.recompile.mobile.LegacyStartupTest
 mkdir -p "$work/classes/META-INF"
 cp emulator/LICENSE "$work/classes/META-INF/LICENSE-FreeJ2ME.txt"
 jar cfe "$work/freej2me.jar" org.recompile.freej2me.FreeJ2ME -C "$work/classes" .

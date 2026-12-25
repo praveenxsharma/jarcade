@@ -64,7 +64,7 @@ public class MIDletLoader extends URLClassLoader
 	private HashMap<String, String> properties = new HashMap<String, String>(32);
 
 
-	public MIDletLoader(URL urls[])
+	public MIDletLoader(URL urls[]) throws IOException
 	{
 		super(urls);
 
@@ -81,21 +81,12 @@ public class MIDletLoader extends URLClassLoader
 			System.out.println("Can't add CLDC System Properties");
 		}
 
-		try
-		{
-			loadManifest();
-
-			properties.put("microedition.platform", "j2me");
-			properties.put("microedition.profiles", "MIDP-2.0");
-			properties.put("microedition.configuration", "CLDC-1.0");
-			properties.put("microedition.locale", "en-US");
-			properties.put("microedition.encoding", "file.encoding");
-		}
-		catch (Exception e)
-		{
-			System.out.println("Can't Read Manifest!");
-			return;
-		}
+        loadManifest();
+        properties.put("microedition.platform", "j2me");
+        properties.put("microedition.profiles", "MIDP-2.0");
+        properties.put("microedition.configuration", "CLDC-1.0");
+        properties.put("microedition.locale", "en-US");
+        properties.put("microedition.encoding", "file.encoding");
 
 	}
 
@@ -119,8 +110,7 @@ public class MIDletLoader extends URLClassLoader
 			System.out.println("Problem Constructing " + name + " class: " +className);
 			System.out.println("Reason: "+e.getMessage());
 			e.printStackTrace();
-			System.exit(0);
-			return;
+			throw startupFailure("Constructing MIDlet", e);
 		}
 
 		try
@@ -148,101 +138,69 @@ public class MIDletLoader extends URLClassLoader
 		{
 			System.out.println("Can't Find startApp Method");
 			e.printStackTrace();
-			System.exit(0);
-			return;
+			throw startupFailure("Finding startApp", e);
 		}
 
 		try
 		{
 			start.invoke(mainInst);
+			StartupSignal.ready();
 		}
 		catch (Exception e)
 		{
 			e.printStackTrace();
-			System.exit(0);
+			throw startupFailure("Starting MIDlet", e);
 		}
 	}
 
-	private void loadManifest()
-	{
-		String resource = "META-INF/MANIFEST.MF";
-		URL url = findResource(resource);
-		if(url==null)
-		{
-			resource = "meta-inf/MANIFEST.MF";
-			url = findResource(resource);
-			if(url==null)
-			{
-				resource = "META-INF/manifest.fm";
-				url = findResource(resource);
-				if(url==null)
-				{
-					resource = "meta-inf/manifest.fm";
-					url = findResource(resource);
-					if(url==null)
-					{
-						return;
-					}	
-				}	
-			}
-		}
+    private static MIDletStateChangeException startupFailure(String phase, Exception cause) {
+        MIDletStateChangeException result = new MIDletStateChangeException(phase + ": " + cause);
+        result.initCause(cause);
+        return result;
+    }
 
-		String line;
-		String[] parts;
-		int split;
-		String key;
-		String value;
-		try
-		{
-			InputStream is = url.openStream();
-			BufferedReader br = new BufferedReader(new InputStreamReader(is));
-			
-			ArrayList<String> lines = new ArrayList<String>();
-			while ((line = br.readLine()) != null) 
-			{
-				if(line.startsWith(" "))
-				{
-					line = lines.get(lines.size()-1) + line.trim();
-					lines.remove(lines.size()-1);
-				}
-				lines.add(line);
-			}
-
-			for (int i=0; i<lines.size(); i++)
-			{
-				line = lines.get(i);
-				if(line.startsWith("MIDlet-1:"))
-				{
-					System.out.println(line);
-					line = line.substring(9);
-					parts = line.split(",");
-					if(parts.length == 3)
-					{
-						name = parts[0].trim();
-						icon = parts[1].trim();
-						className = parts[2].trim();
-						suitename = name;
-					}
-					//System.out.println("Loading " + name);
-				}
-
-				split = line.indexOf(":");
-				if(split>0)
-				{
-					key = line.substring(0, split).trim();
-					value = line.substring(split+1).trim();
-					properties.put(key, value);
-				}
-			}
-			// for RecordStore, remove illegal chars from name
-			suitename = suitename.replace(":","");
-		}
-		catch (Exception e)
-		{
-			System.out.println("Can't Read Jar Manifest!");
-			e.printStackTrace();
-		}
-	}
+    private void loadManifest() throws IOException {
+        // Keep alternate names accepted by historical FreeJ2ME releases. The
+        // standard parser handles continuation bytes, case-insensitive names
+        // and main-section boundaries consistently with the launcher scanner.
+        URL manifestUrl = null;
+        for (String candidate : new String[] {
+            "META-INF/MANIFEST.MF", "meta-inf/MANIFEST.MF",
+            "META-INF/manifest.fm", "meta-inf/manifest.fm", "META-INF/manifest.mf", "meta-inf/manifest.mf"
+        }) {
+            manifestUrl = findResource(candidate);
+            if (manifestUrl != null) break;
+        }
+        if (manifestUrl == null) throw new IOException("No supported JAR manifest");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (InputStream input = manifestUrl.openStream()) {
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (bytes.size() + count > 65536) throw new IOException("Manifest exceeds 64 KiB");
+                bytes.write(buffer, 0, count);
+            }
+        }
+        java.util.jar.Attributes attrs = new java.util.jar.Manifest(
+            new ByteArrayInputStream(bytes.toByteArray())).getMainAttributes();
+        for (java.util.Map.Entry<Object, Object> attribute : attrs.entrySet()) {
+            properties.put(attribute.getKey().toString(), attribute.getValue().toString());
+        }
+        String definition = attrs.getValue("MIDlet-1");
+        if (definition == null) throw new IOException("Manifest is missing MIDlet-1");
+        String[] parts = definition.split(",", 3);
+        if (parts.length != 3 || parts[0].trim().isEmpty() || parts[2].trim().isEmpty()) {
+            throw new IOException("Invalid MIDlet-1 definition");
+        }
+        name = parts[0].trim();
+        icon = parts[1].trim();
+        className = parts[2].trim();
+        if (findResource(className.replace('.', '/') + ".class") == null) {
+            throw new IOException("MIDlet entrypoint class is missing: " + className);
+        }
+        suitename = name.replace(":", "");
+        properties.put("MIDlet-1", definition);
+    }
 
 
 	public InputStream getResourceAsStream(String resource)

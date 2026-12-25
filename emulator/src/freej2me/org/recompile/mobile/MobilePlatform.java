@@ -201,8 +201,7 @@ public class MobilePlatform
 		}
 		catch (Exception e)
 		{
-			System.out.println("Error Running Jar");
-			e.printStackTrace();
+			throw new IllegalStateException("Error running MIDlet", e);
 		}
 	}
 
