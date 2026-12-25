@@ -33,3 +33,9 @@ src-tauri/target/
 
 # Built from the tracked FreeJ2ME Java sources
 src-tauri/resources/freej2me.jar
+
+# Optional native emulator frontend build products (sources retained)
+emulator/src/freej2me/libretro/**/*.o
+emulator/src/freej2me/libretro/freej2me_libretro.so
+emulator/src/freej2me/libretro/freej2me_libretro.dll
+emulator/src/freej2me/sdl2/sdl_interface
