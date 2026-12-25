@@ -15,7 +15,17 @@ public final class KeyStateTest {
     public static void main(String[] args) {
         try { run(); } catch (Throwable error) { error.printStackTrace(); System.exit(1); }
     }
+    private static int GameCanvasUp() { return javax.microedition.lcdui.Canvas.UP; }
     private static void run() {
+        PhysicalKeys physical = new PhysicalKeys();
+        if (physical.press(1, 50).kind != PhysicalKeys.Kind.FIRST) throw new AssertionError();
+        if (physical.press(2, 50).kind != PhysicalKeys.Kind.ALIAS) throw new AssertionError();
+        check(0, physical.release(1));
+        if (physical.press(2, 99).kind != PhysicalKeys.Kind.REPEAT) throw new AssertionError();
+        check(50, physical.release(2));
+        physical.press(3, 51); physical.press(4, 52);
+        check(2, physical.clear().size());
+        check(0, physical.release(3));
         KeyStateTracker tracker = new KeyStateTracker();
         tracker.press(1, 2);
         check(2, tracker.read());
@@ -55,10 +65,15 @@ public final class KeyStateTest {
         platform.keyReleased(Mobile.SIEMENS_UP);
         check(up, canvas.getKeyStates());
         check(0, canvas.getKeyStates());
+        check(GameCanvasUp(), canvas.getGameAction(Mobile.SIEMENS_UP));
+        check(Mobile.SIEMENS_UP, canvas.getKeyCode(GameCanvasUp()));
+        check(0, canvas.getGameAction(Mobile.SIEMENS_SOFT1));
         Mobile.siemens = false;
         Mobile.motorola = true;
         platform.keyPressed(Mobile.MOTOROLA_FIRE);
         check(fire, canvas.getKeyStates());
+        check(javax.microedition.lcdui.Canvas.DOWN, canvas.getGameAction(Mobile.MOTOROLA_DOWN));
+        check(Mobile.MOTOROLA_DOWN, canvas.getKeyCode(javax.microedition.lcdui.Canvas.DOWN));
         display.setCurrent(new TestCanvas());
         check(0, canvas.getKeyStates());
         Mobile.motorola = false;

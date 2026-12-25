@@ -60,7 +60,9 @@ public class FreeJ2ME
 	private boolean rotateDisplay = false;
 	private int limitFPS = 0;
 	
-	private boolean[] pressedKeys = new boolean[128];
+	private final PhysicalKeys gameKeys = new PhysicalKeys();
+    private final PhysicalKeys menuKeys = new PhysicalKeys();
+    private final java.util.Set<Integer> blockedKeys = new java.util.HashSet<Integer>();
 
 	public FreeJ2ME(String args[])
 	{
@@ -107,8 +109,9 @@ public class FreeJ2ME
 		lcd.setFocusable(true);
 		lcd.addFocusListener(new FocusAdapter() {
 			public void focusLost(FocusEvent event) {
-				java.util.Arrays.fill(pressedKeys, false);
-				Mobile.getPlatform().resetKeyStates();
+				releaseGameKeys(false);
+                menuKeys.clear();
+                blockedKeys.clear();
 			}
 		});
 		main.add(lcd);
@@ -133,8 +136,15 @@ public class FreeJ2ME
 			public void keyPressed(KeyEvent e)
 			{
 				int keycode = e.getKeyCode();
-				int mobikey = getMobileKey(keycode);
-				int mobikeyN = (mobikey + 64) & 0x7F; //Normalized value for indexing the pressedKeys array
+				if (keycode == KeyEvent.VK_ESCAPE) {
+                    if (blockedKeys.add(keycode) && !config.isRunning) {
+                        releaseGameKeys(true);
+                        config.start();
+                    }
+                    return;
+                }
+                if (blockedKeys.contains(keycode)) return;
+                int mobikey = getMobileKey(keycode);
 				
 				switch(keycode) // Handle emulator control keys
 				{
@@ -164,49 +174,32 @@ public class FreeJ2ME
 					return; 
 				}
 				
-				if(config.isRunning)
-				{
-					config.keyPressed(mobikey);
-				}
-				else
-				{
-					if (pressedKeys[mobikeyN] == false)
-					{
-						//~ System.out.println("keyPressed:  " + Integer.toString(mobikey));
-						Mobile.getPlatform().keyPressed(mobikey);
-					}
-					else
-					{
-						//~ System.out.println("keyRepeated:  " + Integer.toString(mobikey));
-						Mobile.getPlatform().keyRepeated(mobikey);
-					}
-				}
-				pressedKeys[mobikeyN] = true;
-				
-			}
+                if (config.isRunning) {
+                    PhysicalKeys.Press press = menuKeys.press(keycode, mobikey);
+                    if (press.kind != PhysicalKeys.Kind.ALIAS) config.keyPressed(press.key);
+                    if (!config.isRunning) {
+                        blockedKeys.addAll(menuKeys.hostKeys());
+                        menuKeys.clear();
+                        Mobile.getPlatform().resetKeyStates();
+                    }
+                } else {
+                    PhysicalKeys.Press press = gameKeys.press(keycode, mobikey);
+                    if (press.kind == PhysicalKeys.Kind.FIRST) Mobile.getPlatform().keyPressed(press.key);
+                    else if (press.kind == PhysicalKeys.Kind.REPEAT) Mobile.getPlatform().keyRepeated(press.key);
+                }
+            }
 
-			public void keyReleased(KeyEvent e)
-			{
-				int mobikey = getMobileKey(e.getKeyCode());
-				int mobikeyN = (mobikey + 64) & 0x7F; //Normalized value for indexing the pressedKeys array
-				
-				if (mobikey == 0) //Ignore events from keys not mapped to a phone keypad key
-				{
-					return; 
-				}
-				
-				pressedKeys[mobikeyN] = false;
-				
-				if(config.isRunning)
-				{
-					config.keyReleased(mobikey);
-				}
-				else
-				{
-					//~ System.out.println("keyReleased: " + Integer.toString(mobikey));
-					Mobile.getPlatform().keyReleased(mobikey);
-				}
-			}
+            public void keyReleased(KeyEvent e) {
+                int host = e.getKeyCode();
+                if (blockedKeys.remove(host)) return;
+                if (menuKeys.contains(host)) {
+                    int key = menuKeys.release(host);
+                    if (key != 0) config.keyReleased(key);
+                } else {
+                    int key = gameKeys.release(host);
+                    if (key != 0) Mobile.getPlatform().keyReleased(key);
+                }
+            }
 
 			public void keyTyped(KeyEvent e) { }
 
@@ -373,6 +366,12 @@ public class FreeJ2ME
 		}
 	}
 
+    private void releaseGameKeys(boolean blockUntilRelease) {
+        if (blockUntilRelease) blockedKeys.addAll(gameKeys.hostKeys());
+        for (int key : gameKeys.clear()) Mobile.getPlatform().keyReleased(key);
+        Mobile.getPlatform().resetKeyStates();
+    }
+
 	private int getMobileKey(int keycode)
 	{
 		if(useNokiaControls)
@@ -456,8 +455,6 @@ public class FreeJ2ME
 			case KeyEvent.VK_A: return -1;
 			case KeyEvent.VK_Z: return -2;
 
-			// Config //
-			case KeyEvent.VK_ESCAPE: config.start();
 		}
 		return 0;
 	}

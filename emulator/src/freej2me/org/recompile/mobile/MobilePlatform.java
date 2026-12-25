@@ -140,37 +140,7 @@ public class MobilePlatform
 
     public void resetKeyStates() { keyState.reset(); }
 
-    private int gameMask(int key) {
-        // Vendor-specific codes overlap: choose the active profile before
-        // interpreting negative key codes. Number keys remain universal.
-        if (Mobile.siemens) {
-            if (key == Mobile.SIEMENS_UP) return GameCanvas.UP_PRESSED;
-            if (key == Mobile.SIEMENS_DOWN) return GameCanvas.DOWN_PRESSED;
-            if (key == Mobile.SIEMENS_LEFT) return GameCanvas.LEFT_PRESSED;
-            if (key == Mobile.SIEMENS_RIGHT) return GameCanvas.RIGHT_PRESSED;
-            if (key == Mobile.SIEMENS_FIRE) return GameCanvas.FIRE_PRESSED;
-            if (key < 0) return 0;
-        } else if (Mobile.motorola) {
-            if (key == Mobile.MOTOROLA_UP) return GameCanvas.UP_PRESSED;
-            if (key == Mobile.MOTOROLA_DOWN) return GameCanvas.DOWN_PRESSED;
-            if (key == Mobile.MOTOROLA_LEFT) return GameCanvas.LEFT_PRESSED;
-            if (key == Mobile.MOTOROLA_RIGHT) return GameCanvas.RIGHT_PRESSED;
-            if (key == Mobile.MOTOROLA_FIRE) return GameCanvas.FIRE_PRESSED;
-            if (key < 0) return 0;
-        }
-        switch (key) {
-            case Mobile.KEY_NUM2: case Mobile.NOKIA_UP: return GameCanvas.UP_PRESSED;
-            case Mobile.KEY_NUM4: case Mobile.NOKIA_LEFT: return GameCanvas.LEFT_PRESSED;
-            case Mobile.KEY_NUM6: case Mobile.NOKIA_RIGHT: return GameCanvas.RIGHT_PRESSED;
-            case Mobile.KEY_NUM8: case Mobile.NOKIA_DOWN: return GameCanvas.DOWN_PRESSED;
-            case Mobile.KEY_NUM5: case Mobile.NOKIA_SOFT3: return GameCanvas.FIRE_PRESSED;
-            case Mobile.KEY_NUM1: return GameCanvas.GAME_A_PRESSED;
-            case Mobile.KEY_NUM3: return GameCanvas.GAME_B_PRESSED;
-            case Mobile.KEY_NUM7: return GameCanvas.GAME_C_PRESSED;
-            case Mobile.KEY_NUM9: return GameCanvas.GAME_D_PRESSED;
-            default: return 0;
-        }
-    }
+    private int gameMask(int key) { return GameKeyMap.maskForKey(key); }
 
 /*
 	******** Jar Loading ********
