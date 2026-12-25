@@ -58,7 +58,8 @@ public class FreeJ2ME
 	private boolean useSiemensControls = false;
 	private boolean useMotorolaControls = false;
 	private boolean rotateDisplay = false;
-	private int limitFPS = 0;
+	private volatile int limitFPS = 0;
+	private final FramePacer framePacer = new FramePacer();
 	
 	private final PhysicalKeys gameKeys = new PhysicalKeys();
     private final PhysicalKeys menuKeys = new PhysicalKeys();
@@ -128,6 +129,7 @@ public class FreeJ2ME
 					try { lcd.paint(frame); }
 					finally { frame.dispose(); }
 				}
+                if (!config.isRunning) framePacer.pace(limitFPS);
 			}
 		});
 
@@ -322,7 +324,6 @@ public class FreeJ2ME
 		int h = Integer.parseInt(config.settings.get("height"));
 
 		limitFPS = Integer.parseInt(config.settings.get("fps"));
-		if(limitFPS>0) { limitFPS = 1000 / limitFPS; }
 
 		String sound = config.settings.get("sound");
 		Mobile.sound = false;
@@ -368,8 +369,14 @@ public class FreeJ2ME
 
     private void releaseGameKeys(boolean blockUntilRelease) {
         if (blockUntilRelease) blockedKeys.addAll(gameKeys.hostKeys());
-        for (int key : gameKeys.clear()) Mobile.getPlatform().keyReleased(key);
-        Mobile.getPlatform().resetKeyStates();
+        try {
+            for (int key : gameKeys.clear()) {
+                try { Mobile.getPlatform().keyReleased(key); }
+                catch (RuntimeException e) { System.err.println("MIDlet key release failed: " + e); }
+            }
+        } finally {
+            Mobile.getPlatform().resetKeyStates();
+        }
     }
 
 	private int getMobileKey(int keycode)
@@ -538,10 +545,6 @@ public class FreeJ2ME
 						} finally { rotated.dispose(); }
 					}
 
-					if(limitFPS>0)
-					{
-						Thread.sleep(limitFPS);
-					}
 				}
 			}
 			catch (Exception e)

@@ -38,7 +38,7 @@ import org.recompile.mobile.PlatformImage;
 
 public class Config
 {
-	public boolean isRunning = false;
+	public volatile boolean isRunning = false;
 
 	private PlatformImage lcd;
 	private Graphics gc;

@@ -15,6 +15,7 @@ javac --release 8 -encoding UTF-8 -cp "$work/classes" -d "$work/tests-classes" @
 java -Djava.awt.headless=true -cp "$work/classes:$work/tests-classes" org.recompile.mobile.KeyStateTest
 java -Djava.awt.headless=true -cp "$work/classes:$work/tests-classes" org.recompile.mobile.LegacyStartupTest
 java -Djava.awt.headless=true -cp "$work/classes:$work/tests-classes" org.recompile.mobile.LegacySaveTest
+java -Djava.awt.headless=true -cp "$work/classes:$work/tests-classes" org.recompile.freej2me.FramePacerTest
 mkdir -p "$work/classes/META-INF"
 cp emulator/LICENSE "$work/classes/META-INF/LICENSE-FreeJ2ME.txt"
 jar cfe "$work/freej2me.jar" org.recompile.freej2me.FreeJ2ME -C "$work/classes" .
