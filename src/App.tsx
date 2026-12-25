@@ -44,22 +44,44 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const refreshId = useRef(0);
+  const scanBusy = useRef(false);
+  const scanAgain = useRef(false);
+  const metadataRevision = useRef(0);
   const launchBusy = useRef(false);
   const favoriteBusy = useRef(new Set<string>());
   const searchRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
-    const id = ++refreshId.current;
+    if (scanBusy.current) { scanAgain.current = true; return; }
+    scanBusy.current = true;
     setLoading(true);
     try {
-      const next = await invoke<ScanResult>("scan_directory");
-      if (id === refreshId.current) { setScan(next); setScanVersion(v => v + 1); setScanError(null); }
-    } catch (err) {
-      if (id === refreshId.current) setScanError(String(err));
+      do {
+        scanAgain.current = false;
+        const id = ++refreshId.current;
+        try {
+          const next = await invoke<ScanResult>("scan_directory");
+          if (id === refreshId.current && !scanAgain.current) { setScan(next); setScanVersion(v => v + 1); setScanError(null); }
+        } catch (err) {
+          if (id === refreshId.current && !scanAgain.current) setScanError(String(err));
+        }
+      } while (scanAgain.current);
     } finally {
-      if (id === refreshId.current) setLoading(false);
+      scanBusy.current = false;
+      setLoading(false);
     }
+  }, []);
+
+  const refreshMetadata = useCallback(async () => {
+    if (scanBusy.current) { scanAgain.current = true; return; }
+    const version = ++metadataRevision.current;
+    try {
+      const data = await invoke<{ games: Record<string,{favorite:boolean; playtime:number}> }>("get_library_data");
+      if (version === metadataRevision.current) setScan(previous => ({
+        ...previous, games: previous.games.map(game => ({ ...game, ...data.games[game.path] })),
+      }));
+    } catch (err) { setError(String(err)); }
   }, []);
   const refreshRuntime = useCallback(async () => {
     try { setRuntime(await invoke<RuntimeStatus>("get_runtime_status")); }
@@ -78,29 +100,42 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    let revision = 0;
+    const deltas: Array<{path:string; running:boolean}> = [];
+    let initializing = true;
     const unlisteners: Array<() => void> = [];
     const register = async () => {
-      const callbacks = await Promise.all([
+      const registration = await Promise.allSettled([
         listen<string>("game-started", ({ payload }) => {
-          revision++;
+          if (initializing) deltas.push({path:payload,running:true});
           if (active) setRunning(prev => new Set(prev).add(payload));
         }),
         listen<string>("game-exited", ({ payload }) => {
-          revision++;
-          if (active) { setRunning(prev => { const next = new Set(prev); next.delete(payload); return next; }); refresh(); }
+          if (initializing) deltas.push({path:payload,running:false});
+          if (active) { setRunning(prev => { const next = new Set(prev); next.delete(payload); return next; }); refreshMetadata(); }
         }),
         listen<string>("game-error", ({ payload }) => { if (active) setError(payload); }),
       ]);
-      if (!active) { callbacks.forEach(fn => fn()); return; }
+      const callbacks = registration.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+      const rejected = registration.find(result => result.status === "rejected");
+      if (!active || rejected) {
+        callbacks.forEach(fn => fn());
+        if (rejected && rejected.status === "rejected") throw rejected.reason;
+        return;
+      }
       unlisteners.push(...callbacks);
-      const before = revision;
-      const paths = await invoke<string[]>("get_running_games");
-      if (active && before === revision) setRunning(new Set(paths));
+      const before = deltas.length;
+      const snapshot = new Set(await invoke<string[]>("get_running_games"));
+      for (const delta of deltas.slice(before)) {
+        if (delta.running) snapshot.add(delta.path);
+        else snapshot.delete(delta.path);
+      }
+      if (active) setRunning(snapshot);
+      initializing = false;
+      deltas.length = 0;
     };
     register().catch(err => { if (active) setError(String(err)); });
     return () => { active = false; unlisteners.forEach(fn => fn()); };
-  }, [refresh]);
+  }, [refreshMetadata]);
 
   const visible = useMemo(() => selectGames(scan.games, query, collection, sort), [scan.games, query, collection, sort]);
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
@@ -134,6 +169,7 @@ export default function App() {
   async function favorite(game: Game) {
     if (favoriteBusy.current.has(game.path)) return;
     favoriteBusy.current.add(game.path);
+    ++metadataRevision.current;
     try {
       const value = await invoke<boolean>("toggle_favorite", { gamePath: game.path });
       setScan(prev => ({ ...prev, games: prev.games.map(g => g.path === game.path ? { ...g, favorite: value } : g) }));
@@ -158,7 +194,7 @@ export default function App() {
     event.preventDefault();
     setSaving(true); setNotice(null);
     try {
-      await invoke("save_preferences", { gamesDirectory: directory.trim() || null, plusJar: plusJar.trim() || null });
+      await invoke("save_preferences", { gamesDirectory: directory.trim() ? directory : null, plusJar: plusJar.trim() ? plusJar : null });
       setNotice("Preferences saved.");
       if (!plusJar.trim()) setEngine("legacy");
       await Promise.all([refresh(), refreshRuntime()]);

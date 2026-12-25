@@ -42,7 +42,7 @@ MOCK = r"""
       window.testState.calls.push({cmd,args});
       if (cmd==='plugin:event|listen') {subscriptions.set(++nextId,args);return nextId}
       if (cmd==='plugin:event|unlisten') {subscriptions.delete(args.eventId);return}
-      if (cmd==='get_library_data') return structuredClone(prefs);
+      if (cmd==='get_library_data') return {...structuredClone(prefs), games:Object.fromEntries(games.map(g=>[g.path,{favorite:g.favorite,playtime:g.playtime}]))};
       if (cmd==='get_runtime_status') return {java_available:true,legacy_available:true,plus_available:!!prefs.plus_jar};
       if (cmd==='scan_directory') return {games:structuredClone(games),folder:prefs.games_directory||'/games',skipped:0};
       if (cmd==='get_running_games') return [...running];
@@ -108,9 +108,11 @@ def main():
             page.get_by_role("button",name="Play game").click()
             expect(page.get_by_role("button",name="Already running")).to_be_disabled()
             assert page.evaluate("window.testState.calls.filter(x=>x.cmd==='launch_game').at(-1).args.engine") == "plus"
+            scans_before = page.evaluate("window.testState.calls.filter(x=>x.cmd==='scan_directory').length")
             page.evaluate("window.testExit('/games/blue.jar')")
             expect(page.get_by_role("button",name="Play game")).to_be_enabled()
             expect(page.locator(".detail-panel")).to_contain_text("3m")
+            assert page.evaluate("window.testState.calls.filter(x=>x.cmd==='scan_directory').length") == scans_before
             page.get_by_role("button",name="Play game").click()
             page.evaluate("window.testFail('/games/blue.jar')")
             expect(page.get_by_role("button",name="Play game")).to_be_enabled()
