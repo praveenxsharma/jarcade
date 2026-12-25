@@ -27,6 +27,9 @@ public final class LegacyStartupTest {
             out.write(("Manifest-Version: 1.0\r\n" + field + ": Café Demo,," +
                 entry.getName() + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
+            out.putNextEntry(new JarEntry("synthetic-resource.txt"));
+            out.write("demo".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
             if (classPresent) {
                 String className = entry.getName().replace('.', '/') + ".class";
                 out.putNextEntry(new JarEntry(className));
@@ -53,6 +56,14 @@ public final class LegacyStartupTest {
                 fixture(dir, "ok.jar", "meta-inf/MANIFEST.MF", "midlet-1", SyntheticMidlet.class, true).toUri().toURL()
             })) {
                 check("Café Demo".equals(loader.name));
+                check("demo".equals(new String(loader.getMIDletResourceAsByteArray("synthetic-resource.txt"), StandardCharsets.UTF_8)));
+                class TestStream extends java.io.ByteArrayInputStream {
+                    boolean closed;
+                    TestStream() { super(new byte[]{7, 8}); }
+                    public void close() { closed = true; }
+                }
+                TestStream test = new TestStream();
+                check(java.util.Arrays.equals(MIDletLoader.readResourceBytes(test), new byte[]{7,8}) && test.closed);
                 loader.start();
                 check(Files.isRegularFile(marker));
             }

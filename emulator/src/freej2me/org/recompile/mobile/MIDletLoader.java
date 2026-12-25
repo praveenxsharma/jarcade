@@ -203,6 +203,24 @@ public class MIDletLoader extends URLClassLoader
     }
 
 
+    // Keep the historical in-memory resource semantics while releasing archive
+    // streams promptly, including when reading fails.
+    static byte[] readResourceBytes(InputStream source) throws IOException {
+        if (source == null) throw new IOException("Resource not found");
+        try (InputStream input = source) {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] bytes = new byte[4096];
+            int count;
+            while ((count = input.read(bytes)) != -1) buffer.write(bytes, 0, count);
+            return buffer.toByteArray();
+        }
+    }
+
+    private static byte[] readResourceBytes(URL url) throws IOException {
+        if (url == null) throw new IOException("Resource not found");
+        return readResourceBytes(url.openStream());
+    }
+
 	public InputStream getResourceAsStream(String resource)
 	{
 		URL url;
@@ -217,17 +235,7 @@ public class MIDletLoader extends URLClassLoader
 		{
 			url = findResource(resource);
 			// Read all bytes, return ByteArrayInputStream //
-			InputStream stream = url.openStream();
-
-			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-			int count=0;
-			byte[] data = new byte[4096];
-			while (count!=-1)
-			{
-				count = stream.read(data);
-				if(count!=-1) { buffer.write(data, 0, count); }
-			}
-			return new ByteArrayInputStream(buffer.toByteArray());
+			return new ByteArrayInputStream(readResourceBytes(url));
 		}
 		catch (Exception e)
 		{
@@ -246,7 +254,7 @@ public class MIDletLoader extends URLClassLoader
 		try
 		{
 			URL url = findResource(resource);
-			return url;
+            return url != null ? url : super.getResource(resource);
 		}
 		catch (Exception e)
 		{
@@ -271,17 +279,7 @@ public class MIDletLoader extends URLClassLoader
 		// Read all bytes, return ByteArrayInputStream //
 		try
 		{
-			InputStream stream = url.openStream();
-
-			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-			int count=0;
-			byte[] data = new byte[4096];
-			while (count!=-1)
-			{
-				count = stream.read(data);
-				if(count!=-1) { buffer.write(data, 0, count); }
-			}
-			return new ByteArrayInputStream(buffer.toByteArray());
+			return new ByteArrayInputStream(readResourceBytes(url));
 		}
 		catch (Exception e)
 		{
@@ -295,17 +293,7 @@ public class MIDletLoader extends URLClassLoader
 
 		try
 		{
-			InputStream stream = url.openStream();
-
-			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-			int count=0;
-			byte[] data = new byte[4096];
-			while (count!=-1)
-			{
-				count = stream.read(data);
-				if(count!=-1) { buffer.write(data, 0, count); }
-			}
-			return buffer.toByteArray();
+			return readResourceBytes(url);
 		}
 		catch (Exception e)
 		{
@@ -336,14 +324,15 @@ public class MIDletLoader extends URLClassLoader
 		{
 			//System.out.println("Instrumenting Class "+name);
 			resource = name.replace(".", "/") + ".class";
-			stream = super.getResourceAsStream(resource);
-			code = instrument(stream);
-			return defineClass(name, code, 0, code.length);
+			try (InputStream classStream = super.getResourceAsStream(resource)) {
+                if (classStream == null) throw new ClassNotFoundException(name);
+                code = instrument(classStream);
+            }
+            return defineClass(name, code, 0, code.length);
 		}
 		catch (Exception e)
 		{
-			System.out.println("Error Adapting Class "+name);
-			return null;
+			throw new ClassNotFoundException("Error adapting class " + name, e);
 		}
 
 	}
@@ -359,17 +348,7 @@ public class MIDletLoader extends URLClassLoader
 
 		try
 		{
-			InputStream stream = url.openStream();
-
-			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-			int count=0;
-			byte[] data = new byte[4096];
-			while (count!=-1)
-			{
-				count = stream.read(data);
-				if(count!=-1) { buffer.write(data, 0, count); }
-			}
-			return new SiemensInputStream(buffer.toByteArray());
+			return new SiemensInputStream(readResourceBytes(url));
 		}
 		catch (Exception e)
 		{
