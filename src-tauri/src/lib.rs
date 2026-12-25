@@ -9,6 +9,7 @@ use tauri::{Emitter, Manager, State, Url};
 #[derive(Default)]
 struct AppState {
     running_games: Mutex<HashMap<PathBuf, RunningGame>>,
+    icons: Mutex<library::IconCache>,
     metadata: Mutex<()>,
 }
 
@@ -110,6 +111,25 @@ async fn scan_directory(app: tauri::AppHandle) -> Result<ScanResult, String> {
         }
         games.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path)));
         Ok(ScanResult { games, folder: root.to_string_lossy().into_owned(), skipped })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_game_icons(app: tauri::AppHandle, paths: Vec<String>) -> Result<HashMap<String, Option<String>>, String> {
+    if paths.len() > library::ICON_BATCH_LIMIT { return Err("Too many thumbnail paths requested.".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let library = get_library_data(app.clone())?;
+        let root = fs::canonicalize(games_root(&app, &library)?).map_err(|e| e.to_string())?;
+        let state = app.state::<AppState>();
+        let mut icons = state.icons.lock().map_err(|_| "Artwork cache unavailable")?;
+        let mut result = HashMap::new();
+        for path in paths {
+            let icon = fs::canonicalize(&path).ok()
+                .filter(|file| file.starts_with(&root) && file.is_file() && jar_extension(file))
+                .and_then(|file| icons.get(&file));
+            result.insert(path, icon);
+        }
+        Ok(result)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -264,7 +284,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            scan_directory, launch_game, get_library_data, set_theme, save_preferences,
+            scan_directory, get_game_icons, launch_game, get_library_data, set_theme, save_preferences,
             toggle_favorite, get_running_games, get_runtime_status
         ])
         .run(tauri::generate_context!())

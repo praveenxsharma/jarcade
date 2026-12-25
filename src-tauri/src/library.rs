@@ -1,11 +1,14 @@
 use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, io::{Read, Write}, path::Path};
+use std::{collections::HashMap, fs, io::{Read, Write}, path::{Path, PathBuf}, time::SystemTime};
 use zip::ZipArchive;
 
 pub(crate) const MANIFEST_LIMIT: u64 = 64 * 1024;
 const MANIFEST_PATHS: [&str; 6] = ["META-INF/MANIFEST.MF", "meta-inf/MANIFEST.MF", "META-INF/manifest.fm", "meta-inf/manifest.fm", "META-INF/manifest.mf", "meta-inf/manifest.mf"];
 const ICON_LIMIT: u64 = 256 * 1024;
+const ARCHIVE_LIMIT: u64 = 256 * 1024 * 1024;
+const ARCHIVE_ENTRIES: usize = 20_000;
+pub(crate) const ICON_BATCH_LIMIT: usize = 12;
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct GamePersistentData {
@@ -100,6 +103,16 @@ pub fn jar_extension(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jar"))
 }
 
+fn open_archive(path: &Path) -> Result<ZipArchive<fs::File>, String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > ARCHIVE_LIMIT {
+        return Err("Archive exceeds the 256 MiB library scan limit".into());
+    }
+    let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    if archive.len() > ARCHIVE_ENTRIES { return Err("Archive has too many entries".into()); }
+    Ok(archive)
+}
+
 fn game_manifest(archive: &mut ZipArchive<fs::File>) -> Result<HashMap<String, String>, String> {
     let name = MANIFEST_PATHS.iter().find(|name| archive.index_for_name(name).is_some())
         .ok_or("No supported JAR manifest")?;
@@ -108,7 +121,7 @@ fn game_manifest(archive: &mut ZipArchive<fs::File>) -> Result<HashMap<String, S
 }
 
 pub fn manifest(path: &Path) -> Result<HashMap<String, String>, String> {
-    let mut zip = ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut zip = open_archive(path)?;
     game_manifest(&mut zip)
 }
 
@@ -123,8 +136,7 @@ pub(crate) fn entrypoint(fields: &HashMap<String, String>) -> Option<(&str, &str
 
 pub(crate) fn has_midlet_entrypoint(path: &Path, fields: &HashMap<String, String>) -> bool {
     let Some((_, class)) = entrypoint(fields) else { return false };
-    let Ok(file) = fs::File::open(path) else { return false };
-    let Ok(archive) = ZipArchive::new(file) else { return false };
+    let Ok(archive) = open_archive(path) else { return false };
     archive.index_for_name(&format!("{}.class", class.replace('.', "/"))).is_some()
 }
 
@@ -144,7 +156,7 @@ pub fn validate_plus(path: &Path) -> Result<(), String> {
         || fields.get("implementation-title").map(String::as_str) != Some("FreeJ2ME-Plus") {
         return Err("Select the standalone freej2me_plus.jar, not the libretro core or legacy engine.".into());
     }
-    let mut archive = ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut archive = open_archive(path)?;
     let mut class = archive.by_name("org/recompile/freej2me/FreeJ2ME.class").map_err(|_| "The standalone Plus entrypoint class is missing.")?;
     let mut signature = [0u8; 4];
     class.read_exact(&mut signature).map_err(|_| "The Plus entrypoint is incomplete.")?;
@@ -153,15 +165,29 @@ pub fn validate_plus(path: &Path) -> Result<(), String> {
 }
 
 pub fn game_from_jar(path: &Path, library: &Library) -> Result<Game, String> {
-    let mut archive = ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut archive = open_archive(path)?;
     let fields = game_manifest(&mut archive)?;
     let midlet = fields.get("midlet-1").map(|v| v.splitn(3, ',').map(str::trim).collect::<Vec<_>>());
     let name = fields.get("midlet-name").filter(|s| !s.is_empty()).cloned()
         .or_else(|| midlet.as_ref().and_then(|v| v.first()).filter(|v| !v.is_empty()).map(|v| (*v).to_string()))
         .unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+    let path = path.to_str().ok_or("Game path is not valid UTF-8")?.to_owned();
+    let saved = library.games.get(&path).cloned().unwrap_or_default();
+    Ok(Game {
+        name, path, icon: None, vendor: fields.get("midlet-vendor").cloned(), version: fields.get("midlet-version").cloned(),
+        favorite: saved.favorite, playtime: saved.playtime,
+    })
+}
+
+// Artwork is deliberately excluded from full scans. A bounded viewport request
+// resolves individual icons; cached results are invalidated by file metadata.
+fn game_icon(path: &Path) -> Option<String> {
+    let mut archive = open_archive(path).ok()?;
+    let fields = game_manifest(&mut archive).ok()?;
+    let midlet = fields.get("midlet-1").map(|v| v.splitn(3, ',').map(str::trim).collect::<Vec<_>>());
     let icon_path = fields.get("midlet-icon").map(String::as_str)
         .filter(|s| !s.is_empty()).or_else(|| midlet.as_ref().and_then(|v| v.get(1)).copied());
-    let icon = icon_path.filter(|s| !s.is_empty()).and_then(|p| {
+    icon_path.filter(|s| !s.is_empty()).and_then(|p| {
         let entry = archive.by_name(p.trim_start_matches('/')).ok()?;
         let bytes = read_bounded(entry, ICON_LIMIT).ok()?;
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() < 24 { return None; }
@@ -169,13 +195,63 @@ pub fn game_from_jar(path: &Path, library: &Library) -> Result<Game, String> {
         let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
         if w == 0 || h == 0 || w > 1024 || h > 1024 { return None; }
         Some(format!("data:image/png;base64,{}", general_purpose::STANDARD.encode(bytes)))
-    });
-    let path = path.to_str().ok_or("Game path is not valid UTF-8")?.to_owned();
-    let saved = library.games.get(&path).cloned().unwrap_or_default();
-    Ok(Game {
-        name, path, icon, vendor: fields.get("midlet-vendor").cloned(), version: fields.get("midlet-version").cloned(),
-        favorite: saved.favorite, playtime: saved.playtime,
     })
+
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp { len: u64, modified: SystemTime }
+impl Stamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        Some(Self { len: metadata.len(), modified: metadata.modified().ok()? })
+    }
+}
+struct CachedIcon { stamp: Stamp, icon: Option<String>, touched: u64 }
+
+pub(crate) struct IconCache {
+    entries: HashMap<PathBuf, CachedIcon>,
+    bytes: usize,
+    generation: u64,
+    max_bytes: usize,
+    max_entries: usize,
+}
+impl Default for IconCache {
+    fn default() -> Self { Self::new(8 * 1024 * 1024, 128) }
+}
+impl IconCache {
+    fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self { entries: HashMap::new(), bytes: 0, generation: 0, max_bytes, max_entries }
+    }
+    fn remove(&mut self, key: &Path) {
+        if let Some(old) = self.entries.remove(key) {
+            self.bytes -= old.icon.as_ref().map(String::len).unwrap_or(0);
+        }
+    }
+    pub fn get(&mut self, path: &Path) -> Option<String> {
+        let stamp = Stamp::read(path)?;
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(existing) = self.entries.get_mut(path) {
+            if existing.stamp == stamp {
+                existing.touched = self.generation;
+                return existing.icon.clone();
+            }
+        }
+        self.remove(path);
+        let icon = game_icon(path);
+        let bytes = icon.as_ref().map(String::len).unwrap_or(0);
+        if bytes > self.max_bytes || self.max_entries == 0 || Stamp::read(path) != Some(stamp.clone()) {
+            return icon;
+        }
+        while self.bytes + bytes > self.max_bytes || self.entries.len() >= self.max_entries {
+            if let Some(key) = self.entries.iter().min_by_key(|(_, item)| item.touched).map(|(key, _)| key.clone()) {
+                self.remove(&key);
+            } else { break; }
+        }
+        self.bytes += bytes;
+        self.entries.insert(path.to_path_buf(), CachedIcon { stamp, icon: icon.clone(), touched: self.generation });
+        icon
+    }
 }
 
 #[cfg(test)]
@@ -227,6 +303,47 @@ mod tests {
         assert!(read_library(&data_path).is_err());
         assert_eq!(fs::read(&data_path).unwrap(), b"corrupt metadata");
         fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn metadata_scans_do_not_transfer_icons_and_cache_is_bounded() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+        // A metadata fixture with a PNG header and controlled size, never rendered.
+        fn fixture(path: &Path, extra: usize) {
+            let mut writer = ZipWriter::new(fs::File::create(path).unwrap());
+            writer.start_file("meta-inf/MANIFEST.MF", SimpleFileOptions::default()).unwrap();
+            writer.write_all(b"Manifest-Version: 1.0\rMIDlet-1: Synthetic game, /icon.png, demo.Main\r\r").unwrap();
+            writer.start_file("demo/Main.class", SimpleFileOptions::default()).unwrap();
+            writer.write_all(&[0xca, 0xfe, 0xba, 0xbe]).unwrap();
+            writer.start_file("icon.png", SimpleFileOptions::default()).unwrap();
+            let mut png = vec![0; 24 + extra];
+            png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            png[16..20].copy_from_slice(&16u32.to_be_bytes());
+            png[20..24].copy_from_slice(&16u32.to_be_bytes());
+            writer.write_all(&png).unwrap();
+            writer.finish().unwrap();
+        }
+        let root = crate::launch::ScopedDirectory::create(&std::env::temp_dir(), "icons-test").unwrap();
+        let original = root.path().join("game.jar");
+        fixture(&original, 12000);
+        assert_eq!(legacy_suite(&original).unwrap(), "Synthetic game");
+        let mut games = Vec::new();
+        for i in 0..150 {
+            let path = root.path().join(format!("game-{i}.jar"));
+            fs::copy(&original, &path).unwrap();
+            games.push(game_from_jar(&path, &Library::default()).unwrap());
+        }
+        assert!(games.iter().all(|g| g.icon.is_none()));
+        assert!(serde_json::to_vec(&games).unwrap().len() < 80_000);
+        let mut cache = IconCache::new(40_000, 3);
+        for game in &games[..10] {
+            assert!(cache.get(Path::new(&game.path)).unwrap().starts_with("data:image/png;base64,"));
+        }
+        assert!(cache.bytes <= 40_000);
+        assert!(cache.entries.len() <= 3);
+        let old = cache.get(&original).unwrap();
+        fixture(&original, 14000);
+        assert_ne!(cache.get(&original).unwrap(), old);
+        assert!(cache.bytes <= 40_000);
     }
     #[test]
     fn old_library_schema_preserved() {
