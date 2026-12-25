@@ -36,4 +36,8 @@ The Codex branch has a build-only CI workflow. Linux creates a local deb in the 
 
 Large collections are paginated (36 titles), with at most 12 icons per IPC request and a bounded native cache. Java runtime detection requires Java 8 or later; the actual working graphical runtime and game compatibility still depend on the platform and selected engine.
 
+## Credits and licensing
+
+FreeJ2ME was originally authored by David Richardson (Recompile) and Saket Dandawate (Hex). FreeJ2ME-Plus is maintained by Paulo Sousa (AShiningRay) and its contributors. See the [upstream credits and exact commit provenance](docs/ENGINE_RESEARCH.md#attribution-and-upstream-provenance) for the Plus behavior JArcade adapts; no Plus source commits or binaries have been imported.
+
 The vendored FreeJ2ME source is distributed under GPLv3 or later where specified in its source headers; the associated original license and ASM third-party notices are in [emulator/LICENSE](emulator/LICENSE). This does not assert a license for the separately authored launcher. FreeJ2ME-Plus remains a separately obtained component.
