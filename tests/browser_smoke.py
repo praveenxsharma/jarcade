@@ -23,6 +23,12 @@ MOCK = r"""
     for (const [id, entry] of subscriptions)
       if (entry.event === event) callbacks.get(entry.handler)?.({event,id,payload});
   }
+  window.testLargeLibrary = n => {
+    games.splice(0, games.length, ...Array.from({length:n}, (_,i)=>({
+      name:'Synthetic '+String(i).padStart(4,'0'),path:'/games/demo-'+i+'.jar',
+      icon:null,vendor:'Fixture',version:'1.0',favorite:false,playtime:0
+    })));
+  };
   window.testExit = path => {
     running.delete(path);
     games.find(g=>g.path===path).playtime += 65;
@@ -40,6 +46,7 @@ MOCK = r"""
       if (cmd==='get_runtime_status') return {java_available:true,legacy_available:true,plus_available:!!prefs.plus_jar};
       if (cmd==='scan_directory') return {games:structuredClone(games),folder:prefs.games_directory||'/games',skipped:0};
       if (cmd==='get_running_games') return [...running];
+      if (cmd==='get_game_icons') return Object.fromEntries(args.paths.map(path => [path,null]));
       if (cmd==='toggle_favorite') {const g=games.find(g=>g.path===args.gamePath);return (g.favorite=!g.favorite)}
       if (cmd==='set_theme') {prefs.active_theme=args.id;return}
       if (cmd==='save_preferences') {prefs.games_directory=args.gamesDirectory; prefs.plus_jar=args.plusJar;return}
@@ -121,6 +128,18 @@ def main():
             if os.environ.get("JARCADE_SCREENSHOT"):
                 page.set_viewport_size({"width":1280,"height":800})
                 page.screenshot(path=os.environ["JARCADE_SCREENSHOT"],full_page=True)
+            # A large library must not allocate a card or thumbnail request per title.
+            page.evaluate("window.testLargeLibrary(1500)")
+            page.get_by_role("button",name="Refresh").click()
+            expect(page.locator(".game-card")).to_have_count(36)
+            expect(page.get_by_role("navigation",name="Library pages")).to_contain_text("Page 1 of 42")
+            page.get_by_role("button",name="Next",exact=True).click()
+            expect(page.get_by_role("navigation",name="Library pages")).to_contain_text("Page 2 of 42")
+            expect(page.locator(".game-card").first).to_contain_text("Synthetic 0036")
+            page.get_by_role("textbox",name="Search games").fill("Synthetic 1499")
+            expect(page.locator(".game-card")).to_have_count(1)
+            expect(page.locator(".game-card").first).to_contain_text("Synthetic 1499")
+            assert page.evaluate("window.testState.calls.filter(x=>x.cmd==='get_game_icons').every(x=>x.args.paths.length<=12)")
             assert not errors, errors
             assert not remote, remote
             browser.close()

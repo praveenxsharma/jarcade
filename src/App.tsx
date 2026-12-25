@@ -7,6 +7,9 @@ import { useTheme } from "./theme/ThemeContext";
 import { themes } from "./theme/themes";
 import { formatPlaytime, selectGames, type Collection, type Engine, type Game, type Preferences, type RuntimeStatus, type ScanResult, type Sort } from "./model";
 
+const PAGE_SIZE = 36;
+const ICON_BATCH = 12;
+
 const collections = [
   { id: "all", title: "All games", icon: LibraryBig },
   { id: "favorites", title: "Favorites", icon: Star },
@@ -28,6 +31,9 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>("name");
   const [layout, setLayout] = useState<"grid" | "list">("grid");
+  const [page, setPage] = useState(0);
+  const [scanVersion, setScanVersion] = useState(0);
+  const [icons, setIcons] = useState<Record<string, string | null>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [launching, setLaunching] = useState<string | null>(null);
@@ -48,7 +54,7 @@ export default function App() {
     setLoading(true);
     try {
       const next = await invoke<ScanResult>("scan_directory");
-      if (id === refreshId.current) { setScan(next); setScanError(null); }
+      if (id === refreshId.current) { setScan(next); setScanVersion(v => v + 1); setScanError(null); }
     } catch (err) {
       if (id === refreshId.current) setScanError(String(err));
     } finally {
@@ -97,10 +103,33 @@ export default function App() {
   }, [refresh]);
 
   const visible = useMemo(() => selectGames(scan.games, query, collection, sort), [scan.games, query, collection, sort]);
-  const game = visible.find(item => item.path === selected) || visible[0];
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageGames = useMemo(() => visible.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE), [visible, currentPage]);
+  const pageKey = JSON.stringify(pageGames.map(item => item.path));
+  const game = pageGames.find(item => item.path === selected) || pageGames[0];
+  const decorated = (item: Game): Game => ({ ...item, icon: icons[item.path] ?? item.icon });
+  useEffect(() => { setPage(0); }, [query, collection, sort]);
   useEffect(() => {
-    setSelected(current => visible.some(g => g.path === current) ? current : visible[0]?.path ?? null);
-  }, [visible]);
+    setPage(current => Math.min(current, pageCount - 1));
+    setSelected(current => pageGames.some(g => g.path === current) ? current : pageGames[0]?.path ?? null);
+  }, [pageGames, pageCount]);
+  useEffect(() => {
+    let active = true;
+    setIcons({});
+    if (settings) return () => { active = false; };
+    const paths: string[] = JSON.parse(pageKey);
+    const load = async () => {
+      for (let offset = 0; offset < paths.length && active; offset += ICON_BATCH) {
+        try {
+          const result = await invoke<Record<string, string | null>>("get_game_icons", { paths: paths.slice(offset, offset + ICON_BATCH) });
+          if (active) setIcons(previous => ({ ...previous, ...result }));
+        } catch { /* artwork is optional; keep the local placeholder */ }
+      }
+    };
+    load();
+    return () => { active = false; };
+  }, [pageKey, scanVersion, settings]);
 
   async function favorite(game: Game) {
     if (favoriteBusy.current.has(game.path)) return;
@@ -151,12 +180,12 @@ export default function App() {
     if (event.target instanceof HTMLElement && !resultsRef.current?.contains(event.target) && event.target !== event.currentTarget) return;
     if (event.target instanceof HTMLElement && event.target.closest(".favorite")) return;
     const focusedPath = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>(".game-select")?.dataset.game : undefined;
-    const focusedGame = visible.find(item => item.path === focusedPath) || game;
-    const index = visible.indexOf(focusedGame);
+    const focusedGame = pageGames.find(item => item.path === focusedPath) || game;
+    const index = pageGames.indexOf(focusedGame);
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
       const columns = layout === "grid" ? Math.max(1, (resultsRef.current ? getComputedStyle(resultsRef.current).gridTemplateColumns.split(" ").length : 1)) : 1;
       const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" ? -columns : columns;
-      const next = visible[Math.max(0, Math.min(visible.length - 1, index + delta))];
+      const next = pageGames[Math.max(0, Math.min(pageGames.length - 1, index + delta))];
       if (next) {
         event.preventDefault(); setSelected(next.path);
         Array.from(resultsRef.current?.querySelectorAll<HTMLButtonElement>(".game-select") || []).find(el => el.dataset.game === next.path)?.focus();
@@ -242,11 +271,11 @@ export default function App() {
             {!visible.length ? <div className="empty-state"><Gamepad2 size={44} /><h2>{loading ? "Reading your games…" : query ? "No matching titles" : collection === "all" ? "Your library is empty" : "Nothing here yet"}</h2>
               <p>{loading ? "Please wait a moment." : query ? "Try a different search." : collection === "favorites" ? "Star any title in your library to save it here." : collection === "played" ? "Launch a game to start building your play history." : "Add your legally obtained Java ME JAR files to your games folder."}</p>
               {!loading && (query ? <button className="secondary-button" onClick={() => setQuery("")}>Clear search</button> : collection === "all" ? <button className="primary-button" onClick={() => setSettings(true)}><FolderOpen size={17} /> Configure library</button> : <button className="secondary-button" onClick={() => setCollection("all")}>All games</button>)}
-            </div> : visible.map(item => <GameCard key={item.path} game={item} selected={game?.path === item.path} running={running.has(item.path)} onSelect={() => setSelected(item.path)} onFavorite={() => favorite(item)} />)}
+            </div> : pageGames.map(item => <GameCard key={item.path} game={decorated(item)} selected={game?.path === item.path} running={running.has(item.path)} onSelect={() => setSelected(item.path)} onFavorite={() => favorite(item)} />)}
           </div>
           {game && <aside className="detail-panel" aria-label="Selected game">
             <div className="detail-top"><span>SELECTED TITLE</span>{running.has(game.path) && <span className="running-label"><i className="running-dot" /> Running</span>}</div>
-            <div className="detail-art"><GameArtwork game={game} size="large" /><div className="art-caption">J2ME • CLASSIC COLLECTION</div></div>
+            <div className="detail-art"><GameArtwork game={decorated(game)} size="large" /><div className="art-caption">J2ME • CLASSIC COLLECTION</div></div>
             <h2>{game.name}</h2><p className="publisher">{game.vendor || "Java ME application"}{game.version ? ` · v${game.version}` : ""}</p>
             <div className="detail-stat"><span><History size={15} /> Total playtime</span><strong>{formatPlaytime(game.playtime)}</strong></div>
             <div className="detail-stat"><span><Star size={15} /> Collection</span><strong>{game.favorite ? "Favorite" : "Standard"}</strong></div>
@@ -256,6 +285,11 @@ export default function App() {
             <p className="detail-foot">Games open in a separate emulator window. Use trusted JAR files only.</p>
           </aside>}
         </section>
+        {pageCount > 1 && <nav className="page-nav" aria-label="Library pages">
+          <button className="secondary-button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button>
+          <span role="status">Page {currentPage + 1} of {pageCount} · {visible.length} titles</span>
+          <button className="secondary-button" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>Next</button>
+        </nav>}
         <footer className="workspace-footer"><Keyboard size={15} /><span>Arrow keys to navigate titles · Enter to play</span><span>{running.size} running</span></footer>
       </>}
     </main>
