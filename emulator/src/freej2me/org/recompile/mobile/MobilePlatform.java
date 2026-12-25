@@ -50,7 +50,7 @@ public class MobilePlatform
 
 	public String dataPath = "";
 
-	public int keyState = 0;
+	private final KeyStateTracker keyState = new KeyStateTracker();
 
 	public MobilePlatform(int width, int height)
 	{
@@ -92,13 +92,13 @@ public class MobilePlatform
 
 	public void keyPressed(int keycode)
 	{
-		updateKeyState(keycode, 1);
+		keyState.press(keycode, gameMask(keycode));
 		Mobile.getDisplay().getCurrent().keyPressed(keycode);
 	}
 
 	public void keyReleased(int keycode)
 	{
-		updateKeyState(keycode, 0);
+		keyState.release(keycode);
 		Mobile.getDisplay().getCurrent().keyReleased(keycode);
 	}
 
@@ -122,29 +122,41 @@ public class MobilePlatform
 		Mobile.getDisplay().getCurrent().pointerReleased(x, y);
 	}
 
-	private void updateKeyState(int key, int val)
-	{
-		int mask=0;
-		switch (key)
-		{
-			case Mobile.KEY_NUM2: mask = GameCanvas.UP_PRESSED; break;
-			case Mobile.KEY_NUM4: mask = GameCanvas.LEFT_PRESSED; break;
-			case Mobile.KEY_NUM6: mask = GameCanvas.RIGHT_PRESSED; break;
-			case Mobile.KEY_NUM8: mask = GameCanvas.DOWN_PRESSED; break;
-			case Mobile.KEY_NUM5: mask = GameCanvas.FIRE_PRESSED; break;
-			case Mobile.KEY_NUM1: mask = GameCanvas.GAME_A_PRESSED; break;
-			case Mobile.KEY_NUM3: mask = GameCanvas.GAME_B_PRESSED; break;
-			case Mobile.KEY_NUM7: mask = GameCanvas.GAME_C_PRESSED; break;
-			case Mobile.KEY_NUM9: mask = GameCanvas.GAME_D_PRESSED; break;
-			case Mobile.NOKIA_UP: mask = GameCanvas.UP_PRESSED; break;
-			case Mobile.NOKIA_LEFT: mask = GameCanvas.LEFT_PRESSED; break;
-			case Mobile.NOKIA_RIGHT: mask = GameCanvas.RIGHT_PRESSED; break;
-			case Mobile.NOKIA_DOWN: mask = GameCanvas.DOWN_PRESSED; break;
-		}
-		keyState |= mask;
-		keyState ^= mask;
-		if(val==1) { keyState |= mask; }
-	}
+    public int readKeyStates() { return keyState.read(); }
+
+    public void resetKeyStates() { keyState.reset(); }
+
+    private int gameMask(int key) {
+        // Vendor-specific codes overlap: choose the active profile before
+        // interpreting negative key codes. Number keys remain universal.
+        if (Mobile.siemens) {
+            if (key == Mobile.SIEMENS_UP) return GameCanvas.UP_PRESSED;
+            if (key == Mobile.SIEMENS_DOWN) return GameCanvas.DOWN_PRESSED;
+            if (key == Mobile.SIEMENS_LEFT) return GameCanvas.LEFT_PRESSED;
+            if (key == Mobile.SIEMENS_RIGHT) return GameCanvas.RIGHT_PRESSED;
+            if (key == Mobile.SIEMENS_FIRE) return GameCanvas.FIRE_PRESSED;
+            if (key < 0) return 0;
+        } else if (Mobile.motorola) {
+            if (key == Mobile.MOTOROLA_UP) return GameCanvas.UP_PRESSED;
+            if (key == Mobile.MOTOROLA_DOWN) return GameCanvas.DOWN_PRESSED;
+            if (key == Mobile.MOTOROLA_LEFT) return GameCanvas.LEFT_PRESSED;
+            if (key == Mobile.MOTOROLA_RIGHT) return GameCanvas.RIGHT_PRESSED;
+            if (key == Mobile.MOTOROLA_FIRE) return GameCanvas.FIRE_PRESSED;
+            if (key < 0) return 0;
+        }
+        switch (key) {
+            case Mobile.KEY_NUM2: case Mobile.NOKIA_UP: return GameCanvas.UP_PRESSED;
+            case Mobile.KEY_NUM4: case Mobile.NOKIA_LEFT: return GameCanvas.LEFT_PRESSED;
+            case Mobile.KEY_NUM6: case Mobile.NOKIA_RIGHT: return GameCanvas.RIGHT_PRESSED;
+            case Mobile.KEY_NUM8: case Mobile.NOKIA_DOWN: return GameCanvas.DOWN_PRESSED;
+            case Mobile.KEY_NUM5: case Mobile.NOKIA_SOFT3: return GameCanvas.FIRE_PRESSED;
+            case Mobile.KEY_NUM1: return GameCanvas.GAME_A_PRESSED;
+            case Mobile.KEY_NUM3: return GameCanvas.GAME_B_PRESSED;
+            case Mobile.KEY_NUM7: return GameCanvas.GAME_C_PRESSED;
+            case Mobile.KEY_NUM9: return GameCanvas.GAME_D_PRESSED;
+            default: return 0;
+        }
+    }
 
 /*
 	******** Jar Loading ********

@@ -131,6 +131,7 @@ public class Display
 	{
 		try
 		{
+			if (current != next) Mobile.getPlatform().resetKeyStates();
 			next.showNotify();
 			current = next;
 			current.notifySetCurrent();
