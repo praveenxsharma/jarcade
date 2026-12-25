@@ -150,7 +150,9 @@ export default function App() {
     if (settings || !game || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.target instanceof HTMLElement && !resultsRef.current?.contains(event.target) && event.target !== event.currentTarget) return;
     if (event.target instanceof HTMLElement && event.target.closest(".favorite")) return;
-    const index = visible.indexOf(game);
+    const focusedPath = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>(".game-select")?.dataset.game : undefined;
+    const focusedGame = visible.find(item => item.path === focusedPath) || game;
+    const index = visible.indexOf(focusedGame);
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
       const columns = layout === "grid" ? Math.max(1, (resultsRef.current ? getComputedStyle(resultsRef.current).gridTemplateColumns.split(" ").length : 1)) : 1;
       const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" ? -columns : columns;
@@ -161,7 +163,7 @@ export default function App() {
       }
     }
     if (event.key === "Enter" && event.target instanceof HTMLElement && event.target.closest(".game-select")) {
-      event.preventDefault(); launch(game);
+      event.preventDefault(); launch(focusedGame);
     }
   }
 

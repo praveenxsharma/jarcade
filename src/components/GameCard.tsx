@@ -16,7 +16,7 @@ export default function GameCard({ game, selected, running, onSelect, onFavorite
   onFavorite: () => void;
 }) {
   return <article className={`game-card ${selected ? "selected" : ""}`}>
-    <button className="game-select" onClick={onSelect} aria-pressed={selected} data-game={game.path}>
+    <button className="game-select" onFocus={onSelect} onClick={onSelect} aria-pressed={selected} data-game={game.path}>
       <GameArtwork game={game} />
       <span className="game-card-title">
         <strong>{game.name}</strong>

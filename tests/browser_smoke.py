@@ -76,6 +76,16 @@ def main():
             expect(page.locator(".game-card")).to_have_count(2)
             page.get_by_role("button", name="All games", exact=True).click()
             page.get_by_role("button", name="List view").click()
+            # Tab/focus can enter a different title than the preceding detail panel.
+            page.locator(".game-select").nth(1).focus()
+            page.keyboard.press("Enter")
+            expect(page.get_by_role("button",name="Already running")).to_be_disabled()
+            assert page.evaluate("window.testState.calls.filter(x=>x.cmd==='launch_game').at(-1).args.gamePath") == "/games/blue.jar"
+            page.evaluate("window.testExit('/games/blue.jar')")
+            expect(page.get_by_role("button",name="Play game")).to_be_enabled()
+            # Restore invented fixture history before the later lifecycle checks.
+            page.evaluate("window.testState.games[1].playtime = 125")
+            page.get_by_role("button",name="Refresh").click()
             page.locator(".game-select").first.focus()
             page.keyboard.press("ArrowDown")
             expect(page.locator(".detail-panel h2")).to_have_text("Blue Circuit")
