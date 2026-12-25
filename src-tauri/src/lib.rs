@@ -1,4 +1,5 @@
 mod library;
+mod launch;
 
 use library::{Game, Library, game_from_jar, jar_extension, read_library, validate_plus, write_library};
 use serde::{Deserialize, Serialize};
@@ -139,7 +140,9 @@ fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>, game_path: Str
     if !canonical.starts_with(&root) {
         return Err("Selected game is outside the configured library folder.".into());
     }
-    let url = Url::from_file_path(&canonical).map_err(|_| "Invalid local game file URL")?;
+    let mut launch_target = canonical.clone();
+    let mut plus_input = None;
+    let mut plus_lock = None;
     let mut cmd = Command::new("java");
     let jar = match engine {
         Engine::Legacy => bundled_emulator(&app)?,
@@ -149,20 +152,27 @@ fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>, game_path: Str
             validate_plus(&path)?;
             // Plus and legacy RMS/config formats are not interchangeable.
             let profile = app.path().app_data_dir().map_err(|e| e.to_string())?.join("engines/freej2me-plus");
-            fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+            plus_lock = Some(launch::lock_plus_profile(&profile)?);
+            let input = launch::prepare_plus_input(&canonical, &std::env::temp_dir())?;
+            launch_target = input.jar.clone();
+            plus_input = Some(input);
             cmd.current_dir(profile);
             path
         }
     };
     let mut running = state.running_games.lock().map_err(|_| "Game state unavailable")?;
     if running.contains(&game_path) { return Err("This game is already running.".into()); }
-    let mut child = cmd.arg("-jar").arg(jar).arg(url.as_str()).spawn().map_err(|e| {
+    let uri = Url::from_file_path(&launch_target).map_err(|_| "Invalid local game file URL")?;
+    let arg = if plus_input.is_some() { launch::plus_cli_arg(uri.as_str()) } else { uri.into() };
+    let mut child = cmd.arg("-jar").arg(jar).arg(arg).spawn().map_err(|e| {
         format!("Could not start Java. Install a compatible runtime and check PATH: {e}")
     })?;
     running.insert(game_path.clone());
     drop(running);
     let _ = app.emit("game-started", &game_path);
     std::thread::spawn(move || {
+        let _staging = plus_input;
+        let _profile = plus_lock;
         let start = std::time::Instant::now();
         let result = child.wait();
         match result {
