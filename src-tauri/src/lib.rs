@@ -1,15 +1,20 @@
 mod library;
 mod launch;
 
-use library::{Game, Library, game_from_jar, jar_extension, read_library, validate_plus, write_library};
+use library::{Game, Library, game_from_jar, jar_extension, legacy_suite, read_library, validate_plus, write_library};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs, path::{Path, PathBuf}, process::Command, sync::Mutex};
+use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, process::Command, sync::Mutex};
 use tauri::{Emitter, Manager, State, Url};
 
 #[derive(Default)]
 struct AppState {
-    running_games: Mutex<HashSet<String>>,
+    running_games: Mutex<HashMap<PathBuf, RunningGame>>,
     metadata: Mutex<()>,
+}
+
+struct RunningGame {
+    display_path: String,
+    legacy_namespace: Option<String>,
 }
 
 fn library_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -129,7 +134,13 @@ async fn get_runtime_status(app: tauri::AppHandle) -> Result<RuntimeStatus, Stri
 }
 
 #[tauri::command]
-fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>, game_path: String, engine: Engine) -> Result<(), String> {
+async fn launch_game(app: tauri::AppHandle, game_path: String, engine: Engine) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || launch_game_inner(app, game_path, engine))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn launch_game_inner(app: tauri::AppHandle, game_path: String, engine: Engine) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let library = get_library_data(app.clone())?;
     let game = PathBuf::from(&game_path);
     if !game.is_absolute() || !game.is_file() || !jar_extension(&game) {
@@ -144,8 +155,19 @@ fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>, game_path: Str
     let mut plus_input = None;
     let mut plus_lock = None;
     let mut cmd = Command::new("java");
+    let mut legacy_namespace = None;
+    let mut readiness = None;
     let jar = match engine {
-        Engine::Legacy => bundled_emulator(&app)?,
+        Engine::Legacy => {
+            let namespace = legacy_suite(&canonical)?;
+            legacy_namespace = Some(namespace.to_lowercase());
+            let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("engines/legacy-sessions");
+            let session = launch::ScopedDirectory::create(&root, "ready")?;
+            let marker = session.path().join("ready");
+            cmd.arg(format!("-Djarcade.readyFile={}", marker.to_str().ok_or("Invalid readiness directory")?));
+            readiness = Some(session);
+            bundled_emulator(&app)?
+        },
         Engine::Plus => {
             let path = library.plus_jar.as_ref().ok_or("Configure the standalone FreeJ2ME-Plus JAR in Settings first.")?;
             let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
@@ -161,34 +183,60 @@ fn launch_game(app: tauri::AppHandle, state: State<'_, AppState>, game_path: Str
         }
     };
     let mut running = state.running_games.lock().map_err(|_| "Game state unavailable")?;
-    if running.contains(&game_path) { return Err("This game is already running.".into()); }
+    if running.contains_key(&canonical) { return Err("This game is already running.".into()); }
+    if let Some(namespace) = &legacy_namespace {
+        if running.values().any(|item| item.legacy_namespace.as_ref() == Some(namespace)) {
+            return Err("A legacy game sharing this RMS/config namespace is already running. Close it before starting another copy.".into());
+        }
+    }
     let uri = Url::from_file_path(&launch_target).map_err(|_| "Invalid local game file URL")?;
-    let arg = if plus_input.is_some() { launch::plus_cli_arg(uri.as_str()) } else { uri.into() };
+    let arg = if plus_input.is_some() { launch::plus_cli_arg(uri.as_str()) } else { uri.as_str().to_owned() };
     let mut child = cmd.arg("-jar").arg(jar).arg(arg).spawn().map_err(|e| {
         format!("Could not start Java. Install a compatible runtime and check PATH: {e}")
     })?;
-    running.insert(game_path.clone());
+    running.insert(canonical.clone(), RunningGame { display_path: game_path.clone(), legacy_namespace });
     drop(running);
     let _ = app.emit("game-started", &game_path);
     std::thread::spawn(move || {
         let _staging = plus_input;
         let _profile = plus_lock;
         let start = std::time::Instant::now();
-        let result = child.wait();
+        let marker = readiness.as_ref().map(|session| session.path().join("ready"));
+        let mut ready_at = None;
+        let result = loop {
+            if ready_at.is_none() && marker.as_ref().is_some_and(|path| path.is_file()) {
+                ready_at = Some(std::time::Instant::now());
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Err(e) => break Err(e),
+            }
+        };
+        // A short-lived valid game might write its marker just before exiting.
+        if ready_at.is_none() && marker.as_ref().is_some_and(|path| path.is_file()) {
+            ready_at = Some(std::time::Instant::now());
+        }
         match result {
             Ok(status) => {
-                let duration = start.elapsed().as_secs();
-                if let Err(error) = update_library(&app, |lib| {
-                    let entry = lib.games.entry(game_path.clone()).or_default();
-                    entry.playtime = entry.playtime.saturating_add(duration);
-                }) {
-                    let _ = app.emit("game-error", error);
+                let played_from = if marker.is_some() { ready_at }
+                    else if status.success() { Some(start) } else { None };
+                if let Some(ready) = played_from {
+                    let duration = ready.elapsed().as_secs();
+                    if let Err(error) = update_library(&app, |lib| {
+                        let entry = lib.games.entry(game_path.clone()).or_default();
+                        entry.playtime = entry.playtime.saturating_add(duration);
+                    }) { let _ = app.emit("game-error", error); }
                 }
-                if !status.success() { let _ = app.emit("game-error", format!("Emulator exited with {status}")); }
+                if !status.success() {
+                    let _ = app.emit("game-error", format!("Emulator exited with {status}"));
+                } else if marker.is_some() && ready_at.is_none() {
+                    let _ = app.emit("game-error", "Legacy emulator exited before the MIDlet finished starting.");
+                }
             }
             Err(error) => { let _ = app.emit("game-error", format!("Could not wait for emulator: {error}")); }
         }
-        if let Ok(mut running) = app.state::<AppState>().running_games.lock() { running.remove(&game_path); }
+        if let Ok(mut running) = app.state::<AppState>().running_games.lock() { running.remove(&canonical); }
         let _ = app.emit("game-exited", &game_path);
     });
     Ok(())
@@ -205,7 +253,7 @@ fn toggle_favorite(app: tauri::AppHandle, game_path: String) -> Result<bool, Str
 
 #[tauri::command]
 fn get_running_games(state: State<'_, AppState>) -> Result<HashSet<String>, String> {
-    state.running_games.lock().map(|r| r.clone()).map_err(|_| "Game state unavailable".into())
+    state.running_games.lock().map(|r| r.values().map(|game| game.display_path.clone()).collect()).map_err(|_| "Game state unavailable".into())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
