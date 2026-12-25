@@ -263,6 +263,16 @@ impl IconCache {
     fn new(max_bytes: usize, max_entries: usize) -> Self {
         Self { entries: HashMap::new(), bytes: 0, generation: 0, max_bytes, max_entries }
     }
+    // Metadata scans also invalidate descriptor-derived artwork. A sibling
+    // JAD/MSD may change, appear or disappear without touching the game JAR,
+    // including when the cached result was a missing icon. Keep thumbnail
+    // requests cheap between scans instead of rescanning sidecars per icon.
+    pub(crate) fn invalidate_for_scan(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.generation = 0;
+    }
+
     fn remove(&mut self, key: &Path) {
         if let Some(old) = self.entries.remove(key) {
             self.bytes -= old.icon.as_ref().map(String::len).unwrap_or(0);
@@ -401,6 +411,64 @@ mod tests {
         let input = crate::launch::prepare_plus_input(&jar, root.path()).unwrap();
         assert!(input.jar.with_extension("jad").is_file());
     }
+    #[test]
+    fn refreshing_artwork_observes_descriptor_edits_and_cached_absences() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+        let root = crate::launch::ScopedDirectory::create(&std::env::temp_dir(), "descriptor-icons").unwrap();
+        let jar = root.path().join("demo.jar");
+        let jad = root.path().join("demo.jad");
+        let msd = root.path().join("demo.msd");
+        let mut archive = ZipWriter::new(fs::File::create(&jar).unwrap());
+        archive.start_file("META-INF/MANIFEST.MF", SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"Manifest-Version: 1.0\r\nMIDlet-Name: Synthetic package\r\n").unwrap();
+        archive.start_file("demo/Main.class", SimpleFileOptions::default()).unwrap();
+        archive.write_all(&[0xca, 0xfe, 0xba, 0xbe]).unwrap();
+        // PNG metadata-only fixtures: different dimensions, no real artwork.
+        for (name, width) in [("a.png",16u32), ("b.png",24u32)] {
+            archive.start_file(name, SimpleFileOptions::default()).unwrap();
+            let mut bytes = [0u8;24];
+            bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            bytes[16..20].copy_from_slice(&width.to_be_bytes());
+            bytes[20..24].copy_from_slice(&16u32.to_be_bytes());
+            archive.write_all(&bytes).unwrap();
+        }
+        archive.finish().unwrap();
+        let unchanged_jar = Stamp::read(&jar).unwrap();
+
+        let mut cache = IconCache::default();
+        assert!(cache.get(&jar).is_none());
+        assert_eq!(cache.entries.len(), 1);
+        fs::write(&jad, b"MIDlet-1: Synthetic title,/a.png,demo.Main\n").unwrap();
+        cache.invalidate_for_scan();
+        let first = cache.get(&jar).unwrap();
+        assert!(cache.bytes > 0);
+
+        // Same-length descriptor edit, with the JAR's stamp unchanged.
+        fs::write(&jad, b"MIDlet-1: Synthetic title,/b.png,demo.Main\n").unwrap();
+        assert!(Stamp::read(&jar) == Some(unchanged_jar.clone()));
+        cache.invalidate_for_scan();
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.bytes, 0);
+        let second = cache.get(&jar).unwrap();
+        assert_ne!(first, second);
+
+        // Ambiguous sidecars are rejected; resolving ambiguity and removing
+        // or re-adding a descriptor must not retain that cached error/absence.
+        fs::write(&msd, b"MIDlet-1: Synthetic title,/a.png,demo.Main\n").unwrap();
+        cache.invalidate_for_scan();
+        assert!(cache.get(&jar).is_none());
+        fs::remove_file(&msd).unwrap();
+        cache.invalidate_for_scan();
+        assert_eq!(cache.get(&jar).unwrap(), second);
+        fs::remove_file(&jad).unwrap();
+        cache.invalidate_for_scan();
+        assert!(cache.get(&jar).is_none());
+        fs::write(&jad, b"MIDlet-1: Synthetic title,/a.png,demo.Main\n").unwrap();
+        cache.invalidate_for_scan();
+        assert_eq!(cache.get(&jar).unwrap(), first);
+        assert!(Stamp::read(&jar) == Some(unchanged_jar));
+    }
+
     #[test]
     fn old_library_schema_preserved() {
         let library: Library = serde_json::from_str(r#"{"games":{"demo":{"favorite":true,"playtime":30}},"active_theme":"minimal"}"#).unwrap();

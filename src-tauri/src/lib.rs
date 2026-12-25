@@ -117,6 +117,10 @@ async fn scan_directory(app: tauri::AppHandle) -> Result<ScanResult, String> {
             }
         }
         games.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path)));
+        // A user refresh observes JAD/MSD changes even if the corresponding
+        // JAR has not changed. Invalidate after scanning and before returning
+        // the new metadata so the frontend's next thumbnail batch sees it.
+        app.state::<AppState>().icons.lock().map_err(|_| "Artwork cache unavailable")?.invalidate_for_scan();
         Ok(ScanResult { games, folder: root.to_string_lossy().into_owned(), skipped })
     }).await.map_err(|e| e.to_string())?
 }
