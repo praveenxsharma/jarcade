@@ -72,7 +72,14 @@ public final class LegacyStartupTest {
                 fixture(dir, "fail.jar", "META-INF/MANIFEST.MF", "MIDlet-1", FailingMidlet.class, true).toUri().toURL()
             })) {
                 try { loader.start(); throw new AssertionError("Expected failure"); }
-                catch (MIDletStateChangeException expected) { check(!Files.exists(marker)); }
+                catch (MIDletStateChangeException expected) {
+                    check(!Files.exists(marker));
+                    StartupSignal.failed(expected);
+                    String diagnostic = new String(Files.readAllBytes(dir.resolve("error.txt")), StandardCharsets.UTF_8);
+                    check(diagnostic.contains("synthetic failure"));
+                    StartupSignal.failed(new RuntimeException("later error"));
+                    check(diagnostic.equals(new String(Files.readAllBytes(dir.resolve("error.txt")), StandardCharsets.UTF_8)));
+                }
             }
             try {
                 new MIDletLoader(new java.net.URL[] {
@@ -80,7 +87,12 @@ public final class LegacyStartupTest {
                 });
                 throw new AssertionError("Missing entrypoint accepted");
             } catch (java.io.IOException expected) { }
-            System.out.println("Legacy manifest, readiness and startup failure checks passed");
+            // Transport only: emulate the documented single URLDecoder step of
+            // upstream Plus; no upstream games/assets or runtime are required.
+            String escaped = "file:///games/Space%2520Name%2BTest%2523%2525%25C3%25A9.jar";
+            String restored = java.net.URLDecoder.decode(escaped, "UTF-8");
+            check(new java.net.URL(restored).toURI().getPath().equals("/games/Space Name+Test#%é.jar"));
+            System.out.println("Legacy manifest, readiness, startup diagnostics and Plus URI transport checks passed");
         } catch (Throwable error) {
             error.printStackTrace();
             status = 1;

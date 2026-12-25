@@ -156,9 +156,10 @@ public class MobilePlatform
 		}
 		catch (Exception e)
 		{
-			System.out.println(e.getMessage());
-			e.printStackTrace();
-			return false;
+			StartupSignal.failed(e);
+            System.out.println(e.getMessage());
+            e.printStackTrace();
+            return false;
 		}
 
 	}

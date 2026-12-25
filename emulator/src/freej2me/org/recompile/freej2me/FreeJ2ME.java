@@ -34,7 +34,8 @@ public class FreeJ2ME
 	public static void main(String args[])
 	{
 		try { new FreeJ2ME(args); }
-		catch (RuntimeException e) {
+		catch (RuntimeException | LinkageError e) {
+			StartupSignal.failed(e);
 			e.printStackTrace();
 			System.exit(1);
 		}
