@@ -75,8 +75,8 @@ public class Display
 			{
 				try
 				{
-					serialCalls.get(0).run();
-					serialCalls.removeElement(0);
+					Runnable callback = serialCalls.remove(0);
+					callback.run();
 				}
 				catch (Exception e) { }
 			}
