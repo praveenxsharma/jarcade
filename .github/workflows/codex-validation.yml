@@ -30,12 +30,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb xauth
       - run: npm ci
       - run: bash build.sh
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
-      - name: Build Tauri desktop binary (no packaging or publication)
+      - name: Build Linux desktop package locally (no publication)
+        if: runner.os == 'Linux'
+        run: npm run tauri build -- --bundles deb
+      - name: Verify packaged legacy resource with synthetic MIDlet
+        if: runner.os == 'Linux'
+        run: bash tests/packaged_legacy_smoke.sh
+      - name: Build macOS desktop binary (no publication)
+        if: runner.os == 'macOS'
         run: npm run tauri build -- --no-bundle
   browser:
     runs-on: ubuntu-22.04
