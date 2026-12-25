@@ -41,6 +41,7 @@ public class FreeJ2ME
 	}
 
 	private Frame main;
+	private static SaveFiles.SuiteLock suiteLock;
 	private int lcdWidth;
 	private int lcdHeight;
 	private int scaleFactor = 1;
@@ -294,7 +295,14 @@ public class FreeJ2ME
 		}
 		if(Mobile.getPlatform().loadJar(jarfile))
 		{
-			config.init();
+			try {
+                suiteLock = SaveFiles.SuiteLock.acquire(Mobile.getPlatform().loader.suitename);
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("Could not reserve legacy RMS/config namespace", e);
+            }
+            // Let the operating system retain the lock until the JVM exits;
+            // game shutdown hooks may still be flushing records.
+            config.init();
 
 			/* Allows FreeJ2ME to set the width and height passed as cmd arguments. */
 			if(args.length>=3)

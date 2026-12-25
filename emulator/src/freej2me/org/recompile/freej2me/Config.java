@@ -33,6 +33,7 @@ import java.nio.file.Path;
 import javax.microedition.lcdui.Graphics;
 
 import org.recompile.mobile.Mobile;
+import org.recompile.mobile.SaveFiles;
 import org.recompile.mobile.PlatformImage;
 
 public class Config
@@ -86,25 +87,18 @@ public class Config
 	public void init()
 	{
 		String appname = Mobile.getPlatform().loader.suitename;
-		configPath = Mobile.getPlatform().dataPath + "./config/"+appname;
-		configFile = configPath + "/game.conf";
-		// Load Config //
-		try
-		{
-			Files.createDirectories(Paths.get(configPath));
-		}
-		catch (Exception e)
-		{
-			System.out.println("Problem Creating Config Path "+configPath);
-			System.out.println(e.getMessage());
-		}
+        try {
+            configPath = SaveFiles.suiteDirectory("config", appname).toString();
+            configFile = configPath + "/game.conf";
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Could not open legacy configuration directory", e);
+        }
 
 		try // Check Config File
 		{
 			file = new File(configFile);
 			if(!file.exists())
 			{
-				file.createNewFile();
 				settings.put("width", ""+width);
 				settings.put("height", ""+height);
 				settings.put("sound", "on");
@@ -122,8 +116,8 @@ public class Config
 
 		try // Read Records
 		{
-			BufferedReader reader = new BufferedReader(new FileReader(file));
-			String line;
+			try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String line;
 			String[] parts;
 			while((line = reader.readLine())!=null)
 			{
@@ -132,18 +126,19 @@ public class Config
 				{
 					parts[0] = parts[0].trim();
 					parts[1] = parts[1].trim();
-					if(parts[0]!="" && parts[1]!="")
+					if(!parts[0].isEmpty() && !parts[1].isEmpty())
 					{
 						//Compatibility with the deprecated "nokia" boolean setting
 						if(parts[0].equals("nokia"))
 						{
 							parts[0] = "phone";
-							if(parts[1].equals("on")) { parts[1] = "Nokia"; } else { parts[0] = "Standard"; }
+							if(parts[1].equals("on")) { parts[1] = "Nokia"; } else { parts[1] = "Standard"; }
 						}
 						settings.put(parts[0], parts[1]);
 					}
 				}
 			}
+            }
 			if(!settings.containsKey("width")) { settings.put("width", ""+width); }
 			if(!settings.containsKey("height")) { settings.put("height", ""+height); }
 			if(!settings.containsKey("sound")) { settings.put("sound", "on"); }
@@ -169,26 +164,17 @@ public class Config
 
 	}
 
-	public void saveConfig()
-	{
-		try
-		{
-			FileOutputStream fout = new FileOutputStream(file);
-
-			BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(fout));
-
-			for (String key : settings.keySet())
-			{
-				writer.write(key+":"+settings.get(key)+"\n");
-			}
-			writer.close();
-		}
-		catch (Exception e)
-		{
-			System.out.println("Problem Opening Config "+configFile);
-			System.out.println(e.getMessage());
-		}
-	}
+    public void saveConfig() {
+        try {
+            SaveFiles.atomicWrite(file.toPath(), output -> {
+                BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(output));
+                for (String key : settings.keySet()) writer.write(key + ":" + settings.get(key) + "\n");
+                writer.flush();
+            });
+        } catch (Exception e) {
+            System.err.println("Could not save configuration; original preserved: " + e);
+        }
+    }
 
 	public void start()
 	{

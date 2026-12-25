@@ -19,7 +19,7 @@ public final class LegacyStartupTest {
         protected void destroyApp(boolean unconditional) { }
         protected void pauseApp() { }
     }
-    private static Path fixture(Path root, String file, String manifestEntry,
+    static Path fixture(Path root, String file, String manifestEntry,
                                 String field, Class<?> entry, boolean classPresent) throws Exception {
         Path jar = root.resolve(file);
         try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {

@@ -25,6 +25,7 @@ import java.util.Vector;
 import java.util.Arrays;
 
 import org.recompile.mobile.Mobile;
+import org.recompile.mobile.SaveFiles;
 
 public class RecordStore
 {
@@ -37,7 +38,8 @@ public class RecordStore
 
 	private String appname;
 
-	private static String rmsPath;
+	private static final java.util.Map<Path, RecordStore> opened = new java.util.HashMap<Path, RecordStore>();
+	private volatile int openCount = 1;
 
 	private String rmsFile;
 
@@ -70,20 +72,13 @@ public class RecordStore
 
 		appname = Mobile.getPlatform().loader.suitename;
 
-		rmsPath = Mobile.getPlatform().dataPath + "./rms/"+appname;
-		rmsFile = Mobile.getPlatform().dataPath + "./rms/"+appname+"/"+recordStoreName;
+        try {
+            file = SaveFiles.recordPath(appname, recordStoreName).toFile();
+            rmsFile = file.getPath();
+        } catch (Exception e) {
+            throw new RecordStoreException("Invalid RMS path: " + e.getMessage());
+        }
 
-		try
-		{
-			Files.createDirectories(Paths.get(rmsPath));
-		}
-		catch (Exception e)
-		{
-			//System.out.println("> Problem Creating Record Store Path: "+rmsPath);
-			System.out.println(e.getMessage());
-			throw(new RecordStoreException("Problem Creating Record Store Path "+rmsPath));
-		}
-		file = new File(rmsFile);
 		if(!file.exists())
 		{
 			if(!createIfNecessary)
@@ -94,7 +89,6 @@ public class RecordStore
 			try // Check Record Store File
 			{
 				//System.out.println("> Creating New Record Store "+appname+"/"+recordStoreName);
-				file.createNewFile();
 				version = 1;
 				nextid = 1;
 				count = 0;
@@ -114,21 +108,23 @@ public class RecordStore
 			Path path = Paths.get(file.getAbsolutePath());
 			byte[] data = Files.readAllBytes(path);
 
-			if(data.length>=4)
-			{
+            if (data.length < 6) throw new java.io.IOException("Incomplete RMS header");
+            {
 				offset = 0;
 				version = getUInt16(data, offset); offset+=2;
 				nextid = getUInt16(data, offset); offset+=2;
 				count = getUInt16(data, offset); offset+=2;
 				for(int i=0; i<count; i++)
 				{
-					reclen = getUInt16(data, offset);
-					offset+=2;
-
-					loadRecord(data, offset, reclen);
-					offset+=reclen;
-				}
-			}
+                    if (offset + 2 > data.length) throw new java.io.IOException("Incomplete RMS record length");
+                    reclen = getUInt16(data, offset);
+                    offset += 2;
+                    if (reclen > data.length - offset) throw new java.io.IOException("Incomplete RMS record");
+                    loadRecord(data, offset, reclen);
+                    offset += reclen;
+                }
+                if (offset != data.length) throw new java.io.IOException("Unexpected RMS trailing data");
+            }
 		}
 		catch (Exception e)
 		{
@@ -138,39 +134,30 @@ public class RecordStore
 		}
 	}
 
-	private void save()
-	{
-		byte[] temp = new byte[2];
-		try
-		{
-			FileOutputStream fout = new FileOutputStream(rmsFile);
-
-			// version //
-			setUInt16(temp, 0, version);
-			fout.write(temp);
-			// next record id //
-			setUInt16(temp, 0, nextid);
-			fout.write(temp);
-			// record count //
-			setUInt16(temp, 0, records.size()-1);
-			fout.write(temp);
-
-			// records //
-			for(int i=1; i<records.size(); i++)
-			{
-				setUInt16(temp, 0, records.get(i).length);
-				fout.write(temp);
-				fout.write(records.get(i));
-			}
-
-			fout.close();
-		}
-		catch (Exception e)
-		{
-			System.out.println("Problem Saving RecordStore");
-			e.printStackTrace();
-		}
-	}
+    private synchronized void save() throws RecordStoreException {
+        // The historical format uses unsigned 16-bit fields; keep the same
+        // bytes and reject overflowing record counts/lengths before replacement.
+        if (nextid > 65535 || records.size() - 1 > 65535) {
+            throw new RecordStoreException("Legacy RMS record limit reached");
+        }
+        for (int i = 1; i < records.size(); i++) {
+            if (records.get(i).length > 65535) throw new RecordStoreException("Legacy RMS record is too large");
+        }
+        try {
+            SaveFiles.atomicWrite(file.toPath(), output -> {
+                byte[] temp = new byte[2];
+                setUInt16(temp, 0, version); output.write(temp);
+                setUInt16(temp, 0, nextid); output.write(temp);
+                setUInt16(temp, 0, records.size() - 1); output.write(temp);
+                for (int i = 1; i < records.size(); i++) {
+                    setUInt16(temp, 0, records.get(i).length); output.write(temp);
+                    output.write(records.get(i));
+                }
+            });
+        } catch (java.io.IOException e) {
+            throw new RecordStoreException("Could not write RMS; previous record preserved: " + e.getMessage());
+        }
+    }
 
 	private void loadRecord(byte[] data, int offset, int numBytes)
 	{
@@ -194,66 +181,58 @@ public class RecordStore
 		data[offset+1] = (byte)((val) & 0xFF);
 	}
 
-	public int addRecord(byte[] data, int offset, int numBytes) throws RecordStoreException
-	{
-		//System.out.println("> Add Record "+nextid+ " to "+name);
-		try
-		{
-			byte[] rec = Arrays.copyOfRange(data, offset, offset+numBytes);
-			records.addElement(rec);
+    private void ensureOpen() throws RecordStoreException {
+        if (openCount <= 0) throw new RecordStoreException("Record store is closed");
+    }
 
-			lastModified = nextid;
-			nextid++;
-			version++;
-
-			save();
-
-			for(int i=0; i<listeners.size(); i++)
-			{
-				listeners.get(i).recordAdded(this, lastModified);
-			}
-			return lastModified;
-		}
-		catch (Exception e)
-		{
-			//System.out.println("> Add Record Failed");
-			throw(new RecordStoreException("Can't Add RMS Record"));
-		}
-	}
+    public synchronized int addRecord(byte[] data, int offset, int numBytes) throws RecordStoreException {
+        ensureOpen();
+        byte[] record = Arrays.copyOfRange(data, offset, offset + numBytes);
+        int previousId = nextid, previousVersion = version, previousModified = lastModified;
+        records.addElement(record);
+        lastModified = nextid++;
+        version++;
+        try { save(); }
+        catch (RecordStoreException e) {
+            records.remove(records.size() - 1);
+            nextid = previousId; version = previousVersion; lastModified = previousModified;
+            throw e;
+        }
+        for (int i = 0; i < listeners.size(); i++) listeners.get(i).recordAdded(this, lastModified);
+        return lastModified;
+    }
 
 	public void addRecordListener(RecordListener listener)
 	{
 		listeners.add(listener);
 	}
 
-	public void closeRecordStore() { }
+    public synchronized void closeRecordStore() {
+        synchronized (RecordStore.class) {
+            if (openCount > 0 && --openCount == 0) opened.remove(file.toPath());
+        }
+    }
 
-	public void deleteRecord(int recordId)
-	{
-		version++;
-		//System.out.println("> Delete Record");
-		records.set(recordId, new byte[]{});
-		save();
-		for(int i=0; i<listeners.size(); i++)
-		{
-			listeners.get(i).recordDeleted(this, recordId);
-		}
-	}
+    public synchronized void deleteRecord(int recordId) throws RecordStoreException, InvalidRecordIDException {
+        ensureOpen();
+        if (recordId < 1 || recordId >= records.size()) throw new InvalidRecordIDException("Invalid record ID");
+        byte[] previous = records.get(recordId);
+        int previousVersion = version;
+        version++;
+        records.set(recordId, new byte[]{});
+        try { save(); }
+        catch (RecordStoreException e) { records.set(recordId, previous); version = previousVersion; throw e; }
+        for (int i = 0; i < listeners.size(); i++) listeners.get(i).recordDeleted(this, recordId);
+    }
 
-	public static void deleteRecordStore(String recordStoreName)
-	{
-		try
-		{
-			File fstore = new File(Mobile.getPlatform().dataPath + "./rms/"+Mobile.getPlatform().loader.suitename+"/"+recordStoreName);
-			fstore.delete();
-		}
-		catch (Exception e)
-		{
-			System.out.println("Problem deleting RecordStore "+recordStoreName);
-			e.printStackTrace();
-		}
-		System.gc();
-	}
+    public static synchronized void deleteRecordStore(String recordStoreName)
+            throws RecordStoreException, RecordStoreNotFoundException {
+        try {
+            Path target = SaveFiles.recordPath(Mobile.getPlatform().loader.suitename, recordStoreName);
+            if (opened.containsKey(target)) throw new RecordStoreException("Record store is open");
+            if (!Files.deleteIfExists(target)) throw new RecordStoreNotFoundException("Record store not found");
+        } catch (java.io.IOException e) { throw new RecordStoreException(e.getMessage()); }
+    }
 
 	public RecordEnumeration enumerateRecords(RecordFilter filter, RecordComparator comparator, boolean keepUpdated)
 	{
@@ -342,54 +321,38 @@ public class RecordStore
 
 	public int getVersion() { return version; }
 
-	public static String[] listRecordStores()
-	{
-		//System.out.println("List Record Stores");
-		if(rmsPath==null)
-		{
-			rmsPath = Mobile.getPlatform().dataPath + "./rms/"+Mobile.getPlatform().loader.name;
-			try
-			{
-				Files.createDirectories(Paths.get(rmsPath));
-			}
-			catch (Exception e) { }
-		}
-		try
-		{
-			File folder = new File(rmsPath);
-			File[] files = folder.listFiles();
+    public static String[] listRecordStores() {
+        try {
+            Path directory = SaveFiles.suiteDirectory("rms", Mobile.getPlatform().loader.suitename);
+            String[] files = directory.toFile().list((dir, name) ->
+                !name.startsWith(".jarcade-") && new File(dir, name).isFile());
+            return files == null || files.length == 0 ? null : files;
+        } catch (java.io.IOException e) { return null; }
+    }
 
-			String[] out = new String[files.length];
+    public static synchronized RecordStore openRecordStore(String recordStoreName, boolean createIfNecessary)
+            throws RecordStoreException, RecordStoreNotFoundException {
+        Path target;
+        try { target = SaveFiles.recordPath(Mobile.getPlatform().loader.suitename, recordStoreName); }
+        catch (java.io.IOException e) { throw new RecordStoreException(e.getMessage()); }
+        RecordStore existing = opened.get(target);
+        if (existing != null) { existing.openCount++; return existing; }
+        RecordStore store = new RecordStore(recordStoreName, createIfNecessary);
+        opened.put(target, store);
+        return store;
+    }
 
-			for(int i=0; i<files.length; i++)
-			{
-				//System.out.println((files[i].toString()).substring(rmsPath.length()+1));
-				out[i] = (files[i].toString()).substring(rmsPath.length()+1);
-			}
+    public static RecordStore openRecordStore(String recordStoreName, boolean createIfNecessary, int authmode, boolean writable)
+            throws RecordStoreException, RecordStoreNotFoundException {
+        return openRecordStore(recordStoreName, createIfNecessary);
+    }
 
-			return out;
-		}
-		catch (Exception e) { }
-		return null;
-	}
-
-	public static RecordStore openRecordStore(String recordStoreName, boolean createIfNecessary) throws RecordStoreException, RecordStoreNotFoundException
-	{
-		//System.out.println("Open Record Store A "+createIfNecessary);
-		return new RecordStore(recordStoreName, createIfNecessary);
-	}
-
-	public static RecordStore openRecordStore(String recordStoreName, boolean createIfNecessary, int authmode, boolean writable) throws RecordStoreException, RecordStoreNotFoundException
-	{
-		//System.out.println("Open Record Store B "+createIfNecessary);
-		return new RecordStore(recordStoreName, createIfNecessary);
-	}
-
-	public static RecordStore openRecordStore(String recordStoreName, String vendorName, String suiteName) throws RecordStoreException, RecordStoreNotFoundException
-	{
-		System.out.println("Open Record Store C");
-		return new RecordStore(recordStoreName, false);
-	}
+    public static RecordStore openRecordStore(String recordStoreName, String vendorName, String suiteName)
+            throws RecordStoreException, RecordStoreNotFoundException {
+        // Preserve historical local-suite behavior; cross-suite authorization
+        // is not implemented by the legacy emulator.
+        return openRecordStore(recordStoreName, false);
+    }
 
 	public void removeRecordListener(RecordListener listener)
 	{
@@ -398,30 +361,19 @@ public class RecordStore
 
 	public void setMode(int authmode, boolean writable) {  }
 
-	public void setRecord(int recordId, byte[] newData, int offset, int numBytes) throws RecordStoreException, InvalidRecordIDException
-	{
-		//System.out.println("> Set Record "+recordId+" in "+name);
-		if(recordId >= records.size())
-		{
-			throw(new InvalidRecordIDException("(C) Invalid Record ID: "+recordId));
-		}
-		try
-		{
-			byte[] rec = Arrays.copyOfRange(newData, offset, offset+numBytes);
-			records.set(recordId, rec);
-		}
-		catch (Exception e)
-		{
-			System.out.println("Problem in Set Record");
-			e.printStackTrace();
-		}
-		lastModified = recordId;
-		save();
-		for(int i=0; i<listeners.size(); i++)
-		{
-			listeners.get(i).recordChanged(this, recordId);
-		}
-	}
+    public synchronized void setRecord(int recordId, byte[] newData, int offset, int numBytes)
+            throws RecordStoreException, InvalidRecordIDException {
+        ensureOpen();
+        if (recordId < 1 || recordId >= records.size()) throw new InvalidRecordIDException("Invalid record ID");
+        byte[] old = records.get(recordId);
+        byte[] replacement = Arrays.copyOfRange(newData, offset, offset + numBytes);
+        int oldModified = lastModified, previousVersion = version;
+        records.set(recordId, replacement);
+        lastModified = recordId; version++;
+        try { save(); }
+        catch (RecordStoreException e) { records.set(recordId, old); lastModified = oldModified; version = previousVersion; throw e; }
+        for (int i = 0; i < listeners.size(); i++) listeners.get(i).recordChanged(this, recordId);
+    }
 
 
 	/* ************************************************************
