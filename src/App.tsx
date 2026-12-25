@@ -1,419 +1,259 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import GameCard from "./components/GameCard";
+import { Gamepad2, LibraryBig, Star, History, Settings, Search, RefreshCw, FolderOpen, LayoutGrid, List, Play, ChevronRight, CircleCheck, CircleAlert, X, Keyboard, Cpu } from "lucide-react";
+import GameCard, { GameArtwork } from "./components/GameCard";
 import { useTheme } from "./theme/ThemeContext";
 import { themes } from "./theme/themes";
-import { motion, AnimatePresence } from "framer-motion";
+import { formatPlaytime, selectGames, type Collection, type Engine, type Game, type Preferences, type RuntimeStatus, type ScanResult, type Sort } from "./model";
 
-import { Settings, Gamepad2, Globe } from "lucide-react";
+const collections = [
+  { id: "all", title: "All games", icon: LibraryBig },
+  { id: "favorites", title: "Favorites", icon: Star },
+  { id: "played", title: "Play history", icon: History },
+] as const;
 
-interface Game {
-  name: string;
-  path: string;
-  icon?: string;
-  favorite: boolean;
-  playtime: number;
-}
-
-const CATEGORIES = [
-  { id: "settings", icon: Settings, label: "Settings" },
-  { id: "game",     icon: Gamepad2, label: "Game"     },
-  { id: "network",  icon: Globe,    label: "Network"  },
-];
-
-function Clock() {
-  const [time, setTime] = useState(new Date());
-  const { theme } = useTheme();
-  
-  useEffect(() => {
-    const t = setInterval(() => setTime(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
-  
-  return (
-    <div className="xmb-clock" style={{ color: theme.colors.textSecondary }}>
-      {time.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
-      {"  "}
-      {time.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}
-    </div>
-  );
+function StatusChip({ ready, label }: { ready: boolean; label: string }) {
+  return <span className={`status-chip ${ready ? "ready" : ""}`}>{ready ? <CircleCheck size={14} /> : <CircleAlert size={14} />}{label}</span>;
 }
 
 export default function App() {
-  const { theme, setTheme, isLoading: themeLoading } = useTheme();
-  const [games, setGames]               = useState<Game[]>([]);
-  const [loading, setLoading]           = useState(true);
-  const [selectedIdx, setSelectedIdx]   = useState(0);
-  const [catIdx, setCatIdx]             = useState(1); // Default to "Game"
-  const [launching, setLaunching]       = useState(false);
-  const [runningGames, setRunningGames] = useState<Set<string>>(new Set());
+  const { theme, setTheme, error: themeError } = useTheme();
+  const [scan, setScan] = useState<ScanResult>({ games: [], folder: "", skipped: 0 });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [collection, setCollection] = useState<Collection>("all");
+  const [settings, setSettings] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("name");
+  const [layout, setLayout] = useState<"grid" | "list">("grid");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [running, setRunning] = useState<Set<string>>(new Set());
+  const [launching, setLaunching] = useState<string | null>(null);
+  const [engine, setEngine] = useState<Engine>("legacy");
+  const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
+  const [directory, setDirectory] = useState("");
+  const [plusJar, setPlusJar] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const refreshId = useRef(0);
+  const launchBusy = useRef(false);
+  const favoriteBusy = useRef(new Set<string>());
+  const searchRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
 
-  const scanGames = useCallback(async () => {
+  const refresh = useCallback(async () => {
+    const id = ++refreshId.current;
     setLoading(true);
     try {
-      const list: Game[] = await invoke("scan_directory", { path: "../games" });
-      setGames(list);
+      const next = await invoke<ScanResult>("scan_directory");
+      if (id === refreshId.current) { setScan(next); setError(null); }
     } catch (err) {
-      console.error("[App] scan_directory failed:", err);
-      setGames([]);
+      if (id === refreshId.current) setError(String(err));
     } finally {
-      setLoading(false);
+      if (id === refreshId.current) setLoading(false);
     }
   }, []);
+  const refreshRuntime = useCallback(async () => {
+    try { setRuntime(await invoke<RuntimeStatus>("get_runtime_status")); }
+    catch (err) { setError(String(err)); }
+  }, []);
 
-  const toggleFavorite = async (game: Game) => {
+  useEffect(() => {
+    let active = true;
+    invoke<Preferences>("get_library_data").then(p => {
+      if (active) { setDirectory(p.games_directory || ""); setPlusJar(p.plus_jar || ""); }
+    }).catch(err => { if (active) setError(String(err)); });
+    refresh();
+    refreshRuntime();
+    return () => { active = false; ++refreshId.current; };
+  }, [refresh, refreshRuntime]);
+
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    const unlisteners: Array<() => void> = [];
+    const register = async () => {
+      const callbacks = await Promise.all([
+        listen<string>("game-started", ({ payload }) => {
+          revision++;
+          if (active) setRunning(prev => new Set(prev).add(payload));
+        }),
+        listen<string>("game-exited", ({ payload }) => {
+          revision++;
+          if (active) { setRunning(prev => { const next = new Set(prev); next.delete(payload); return next; }); refresh(); }
+        }),
+        listen<string>("game-error", ({ payload }) => { if (active) setError(payload); }),
+      ]);
+      if (!active) { callbacks.forEach(fn => fn()); return; }
+      unlisteners.push(...callbacks);
+      const before = revision;
+      const paths = await invoke<string[]>("get_running_games");
+      if (active && before === revision) setRunning(new Set(paths));
+    };
+    register().catch(err => { if (active) setError(String(err)); });
+    return () => { active = false; unlisteners.forEach(fn => fn()); };
+  }, [refresh]);
+
+  const visible = useMemo(() => selectGames(scan.games, query, collection, sort), [scan.games, query, collection, sort]);
+  const game = visible.find(item => item.path === selected) || visible[0];
+  useEffect(() => {
+    setSelected(current => visible.some(g => g.path === current) ? current : visible[0]?.path ?? null);
+  }, [visible]);
+
+  async function favorite(game: Game) {
+    if (favoriteBusy.current.has(game.path)) return;
+    favoriteBusy.current.add(game.path);
     try {
-      const newStatus: boolean = await invoke("toggle_favorite", { gamePath: game.path });
-      setGames(prev => prev.map(g => g.path === game.path ? { ...g, favorite: newStatus } : g));
-    } catch (err) {
-      console.error("[App] toggle_favorite failed:", err);
-    }
-  };
-
-  const launchGame = async (path: string) => {
-    if (launching) return;
-    
-    if (runningGames.has(path)) {
-      alert("This game instance is already active.");
-      return;
-    }
-
-    setLaunching(true);
-    try { 
-      await invoke("launch_game", { gamePath: path }); 
-    } catch (err) { 
-      alert(err); 
-    } finally { 
-      setTimeout(() => setLaunching(false), 1000); 
-    }
-  };
-
-  const handleKey = useCallback((e: KeyboardEvent) => {
-    let maxIdx = 0;
-    const activeId = CATEGORIES[catIdx].id;
-    
-    if (activeId === "game") {
-      maxIdx = Math.max(0, games.length - 1);
-    } else if (activeId === "settings") {
-      maxIdx = Object.keys(themes).length - 1;
-    }
-
-    if (e.key === "ArrowUp")    setSelectedIdx(i => Math.max(0, i - 1));
-    if (e.key === "ArrowDown")  setSelectedIdx(i => Math.min(maxIdx, i + 1));
-    
-    if (e.key === "ArrowLeft")  {
-      setCatIdx(i => Math.max(0, i - 1));
-      setSelectedIdx(0);
-    }
-    if (e.key === "ArrowRight") {
-      setCatIdx(i => Math.min(CATEGORIES.length - 1, i + 1));
-      setSelectedIdx(0);
-    }
-    
-    if (e.key === "Enter") {
-      if (activeId === "game" && games[selectedIdx]) {
-        launchGame(games[selectedIdx].path);
-      } else if (activeId === "settings") {
-        const themeId = Object.keys(themes)[selectedIdx];
-        if (themeId) setTheme(themeId);
-      }
-    }
-  }, [games, selectedIdx, catIdx, launching, setTheme]);
-
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    const target = e.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    
-    window.requestAnimationFrame(() => {
-      target.style.setProperty("--mouse-x", `${x}px`);
-      target.style.setProperty("--mouse-y", `${y}px`);
-    });
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [handleKey]);
-
-  useEffect(() => {
-    let unlistenStart: any;
-    let unlistenExit: any;
-
-    const setupListeners = async () => {
-      try {
-        const initialRunning: string[] = await invoke("get_running_games");
-        setRunningGames(new Set(initialRunning));
-      } catch (e) { console.error("[App] get_running_games failed:", e); }
-
-      unlistenStart = await listen<string>("game-started", (event) => {
-        setRunningGames(prev => {
-          const next = new Set(prev);
-          next.add(event.payload);
-          return next;
-        });
-      });
-
-      unlistenExit = await listen<string>("game-exited", (event) => {
-        setRunningGames(prev => {
-          const next = new Set(prev);
-          next.delete(event.payload);
-          return next;
-        });
-        scanGames(); 
-      });
-    };
-
-    setupListeners();
-
-    return () => {
-      if (unlistenStart) unlistenStart();
-      if (unlistenExit) unlistenExit();
-    };
-  }, [scanGames]);
-
-  useEffect(() => { scanGames(); }, [scanGames]);
-
-  const videoUrl = useMemo(() => {
-    const raw = theme.assets?.videoBackground;
-    return raw ? (raw.startsWith("/") ? raw : convertFileSrc(raw)) : null;
-  }, [theme.assets?.videoBackground]);
-
-  if (themeLoading) {
-    return (
-      <div className="min-h-screen bg-[#000814] flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-indigo-500"></div>
-      </div>
-    );
+      const value = await invoke<boolean>("toggle_favorite", { gamePath: game.path });
+      setScan(prev => ({ ...prev, games: prev.games.map(g => g.path === game.path ? { ...g, favorite: value } : g) }));
+    } catch (err) { setError(String(err)); }
+    finally { favoriteBusy.current.delete(game.path); }
   }
 
-  const activeCat = CATEGORIES[catIdx];
-  const selectedGame = activeCat.id === "game" ? games[selectedIdx] : null;
-  const arcs = [340, 420, 500, 580, 660, 740, 820];
+  async function launch(item: Game) {
+    if (launchBusy.current || running.has(item.path)) return;
+    const available = runtime?.java_available && (engine === "legacy" ? runtime.legacy_available : runtime.plus_available);
+    if (!available) { setError("Prepare the selected engine and Java in Settings first."); return; }
+    launchBusy.current = true;
+    setLaunching(item.path);
+    setError(null);
+    try { await invoke("launch_game", { gamePath: item.path, engine }); }
+    catch (err) { setError(String(err)); }
+    finally { launchBusy.current = false; setLaunching(null); }
+  }
 
-  return (
-    <div style={{ background: "#000", minHeight: "100vh" }}>
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={theme.id}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.8, ease: "easeInOut" }}
-          style={{ 
-            minHeight: "100vh", 
-            position: "relative", 
-            background: theme.colors.background, 
-            color: theme.colors.textPrimary,
-            overflow: "hidden" 
-          }}
-        >
-          {/* ── Video background ── */}
-          {videoUrl && (
-            <video
-              autoPlay
-              loop
-              muted
-              playsInline
-              className="fixed inset-0 w-full h-full object-cover z-0 opacity-40 pointer-events-none"
-              src={videoUrl}
-              onLoadedData={() => console.log(`[App] Video loaded: ${theme.assets?.videoBackground}`)}
-              onError={(e) => console.error(`[App] Video failed: ${theme.assets?.videoBackground}. Error Code: ${(e.target as any).error?.code}`, e)}
-            />
-          )}
+  async function savePreferences(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true); setNotice(null);
+    try {
+      await invoke("save_preferences", { gamesDirectory: directory.trim() || null, plusJar: plusJar.trim() || null });
+      setNotice("Preferences saved.");
+      if (!plusJar.trim()) setEngine("legacy");
+      await Promise.all([refresh(), refreshRuntime()]);
+    } catch (err) { setError(String(err)); }
+    finally { setSaving(false); }
+  }
 
-          {/* ── Animated background (Only for XMB Classic) ── */}
-          {theme.styles.showXmbBackground && (
-            <div className="xmb-bg">
-              <div className="xmb-wave" />
-              <div className="xmb-arcs">
-                {arcs.map((r, i) => (
-                  <div
-                    key={r}
-                    className="xmb-arc"
-                    style={{
-                      width: r * 2,
-                      height: r * 2,
-                      bottom: `-${r * 0.6}px`,
-                      left: `calc(22% - ${r}px)`,
-                      animationDelay: `${i * 1.5}s`,
-                      animationDuration: `${10 + i * 2}s`,
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
+  const favorites = scan.games.filter(item => item.favorite).length;
+  const played = scan.games.filter(item => item.playtime > 0).length;
+  const counts = { all: scan.games.length, favorites, played };
+  const style = { "--accent": theme.accent, "--accent-soft": theme.accentSoft, "--backdrop": theme.backdrop, "--surface": theme.surface } as CSSProperties;
+  const engineReady = Boolean(runtime?.java_available && (engine === "legacy" ? runtime?.legacy_available : runtime?.plus_available));
 
-          <div className="xmb-topbar">
-            <div />
-            <Clock />
+  function handleKeys(event: React.KeyboardEvent<HTMLDivElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault(); setSettings(false); setTimeout(() => searchRef.current?.focus(), 0); return;
+    }
+    if (settings || !game || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (event.target instanceof HTMLElement && !resultsRef.current?.contains(event.target) && event.target !== event.currentTarget) return;
+    if (event.target instanceof HTMLElement && event.target.closest(".favorite")) return;
+    const index = visible.indexOf(game);
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+      const columns = layout === "grid" ? Math.max(1, Math.round((resultsRef.current?.clientWidth || 1) / 240)) : 1;
+      const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" ? -columns : columns;
+      const next = visible[Math.max(0, Math.min(visible.length - 1, index + delta))];
+      if (next) {
+        event.preventDefault(); setSelected(next.path);
+        Array.from(resultsRef.current?.querySelectorAll<HTMLButtonElement>(".game-select") || []).find(el => el.dataset.game === next.path)?.focus();
+      }
+    }
+    if (event.key === "Enter" && event.target instanceof HTMLElement && event.target.closest(".game-select")) {
+      event.preventDefault(); launch(game);
+    }
+  }
+
+  return <div className="app-shell" style={style} onKeyDown={handleKeys}>
+    <aside className="sidebar" aria-label="Main navigation">
+      <button className="brand" onClick={() => { setSettings(false); setCollection("all"); }} aria-label="JArcade library">
+        <span className="brand-mark"><Gamepad2 size={24} strokeWidth={1.6} /></span>
+        <span><strong>JARCADE</strong><small>JAVA ME PLAYER</small></span>
+      </button>
+      <p className="sidebar-label">COLLECTION</p>
+      <nav>
+        {collections.map(({ id, title, icon: Icon }) => <button key={id} className={`nav-link ${!settings && collection === id ? "active" : ""}`}
+          aria-current={!settings && collection === id ? "page" : undefined} onClick={() => { setSettings(false); setCollection(id); }}>
+          <Icon size={19} /><span>{title}</span><b>{counts[id]}</b>
+        </button>)}
+      </nav>
+      <p className="sidebar-label system-label">SYSTEM</p>
+      <button className={`nav-link ${settings ? "active" : ""}`} aria-current={settings ? "page" : undefined} onClick={() => { setSettings(true); setNotice(null); }}>
+        <Settings size={19} /><span>Settings</span>
+      </button>
+      <div className="sidebar-footer">
+        <div className="mini-status"><span className={runtime?.java_available ? "running-dot" : "offline-dot"} /><span>{runtime ? (runtime.java_available ? "Java detected" : "Java missing") : "Checking Java…"}</span></div>
+        <small>Local library · No account required</small>
+      </div>
+    </aside>
+
+    <main className="workspace">
+      <header className="topbar">
+        <div className="breadcrumb">JArcade <ChevronRight size={13} /> <span>{settings ? "Settings" : collections.find(c => c.id === collection)?.title}</span></div>
+        <button className="secondary-button refresh" onClick={() => { refresh(); refreshRuntime(); }} disabled={loading}><RefreshCw size={16} className={loading ? "spin" : ""} /> Refresh</button>
+      </header>
+      {(error || themeError) && <div className="banner error" role="alert"><CircleAlert size={19} /><span>{error || themeError}</span><button className="icon-button" onClick={() => setError(null)} aria-label="Dismiss error"><X size={17} /></button></div>}
+
+      {settings ? <section className="settings-pane">
+        <div className="page-intro"><p className="eyebrow">YOUR WORKSPACE</p><h1>Settings</h1><p>Manage your local games, emulator engines and appearance.</p></div>
+        <form className="settings-card" onSubmit={savePreferences}>
+          <div className="section-heading"><FolderOpen size={20} /><div><h2>Library location</h2><p>Your original JAR files stay where you keep them.</p></div></div>
+          <label htmlFor="directory">Games folder</label>
+          <input id="directory" value={directory} onChange={event => setDirectory(event.target.value)} placeholder="Use the default Documents/JArcade/games" />
+          <p className="field-help">Enter an absolute folder path, or leave it blank for the default location.</p>
+          <hr />
+          <div className="section-heading"><Cpu size={20} /><div><h2>Emulator engines</h2><p>Use the original engine for existing saves or configure Plus separately.</p></div></div>
+          <div className="runtime-row"><div><strong>FreeJ2ME Legacy</strong><small>Built from the bundled source</small></div><StatusChip ready={Boolean(runtime?.legacy_available)} label={runtime?.legacy_available ? "Ready" : "Unavailable"} /></div>
+          <div className="runtime-row"><div><strong>Java runtime</strong><small>Available on your system PATH</small></div><StatusChip ready={Boolean(runtime?.java_available)} label={runtime?.java_available ? "Detected" : "Not detected"} /></div>
+          <label htmlFor="plus">FreeJ2ME-Plus standalone JAR (optional)</label>
+          <input id="plus" value={plusJar} onChange={event => setPlusJar(event.target.value)} placeholder="Absolute path to freej2me_plus.jar" />
+          <p className="field-help">Download the standalone release from the official TASEmulators/freej2me-plus repository. Its saves and configuration are kept separate; existing legacy data is never migrated automatically. Only configure software you trust.</p>
+          <StatusChip ready={Boolean(runtime?.plus_available)} label={runtime?.plus_available ? "Plus configured" : "Plus not configured"} />
+          <div className="save-row"><button className="primary-button" disabled={saving}>{saving ? "Saving…" : "Save preferences"}</button>{notice && <p role="status">{notice}</p>}</div>
+        </form>
+        <section className="settings-card">
+          <div className="section-heading"><Settings size={20} /><div><h2>Appearance</h2><p>All themes work offline and without continuous animation.</p></div></div>
+          <div className="theme-grid">{Object.values(themes).map(t => <button key={t.id} className={`theme-option ${theme.id === t.id ? "chosen" : ""}`} onClick={() => setTheme(t.id)} aria-pressed={theme.id === t.id}>
+            <span className="theme-swatch" style={{ background: t.backdrop, borderColor: t.accent }}><i style={{ background: t.accent }} /><i style={{ background: t.surface }} /></span>
+            <strong>{t.name}</strong><small>{t.description}</small>
+          </button>)}</div>
+        </section>
+      </section> : <>
+        <section className="page-intro library-intro">
+          <div><p className="eyebrow">THE POCKET CLASSICS ARCHIVE</p><h1>{collections.find(c => c.id === collection)?.title}</h1>
+            <p>Rediscover your Java ME collection, one game at a time.</p></div>
+          <div className="library-stat"><b>{scan.games.length}</b><span>titles in library</span></div>
+        </section>
+        <div className="toolbar">
+          <label className="search-field"><Search size={19} /><input ref={searchRef} aria-label="Search games" placeholder="Search titles, publishers…" value={query} onChange={event => setQuery(event.target.value)} /><kbd>⌘/Ctrl K</kbd></label>
+          <label className="sort-field"><span className="sr-only">Sort games</span><select value={sort} onChange={event => setSort(event.target.value as Sort)}><option value="name">Title A–Z</option><option value="playtime">Most played</option><option value="vendor">Publisher</option></select></label>
+          <div className="layout-switch" aria-label="Library view">
+            <button className="icon-button" aria-label="Grid view" aria-pressed={layout === "grid"} onClick={() => setLayout("grid")}><LayoutGrid size={18} /></button>
+            <button className="icon-button" aria-label="List view" aria-pressed={layout === "list"} onClick={() => setLayout("list")}><List size={19} /></button>
           </div>
-
-          <div className="xmb-categories">
-            {CATEGORIES.map((cat, i) => {
-              const Icon = cat.icon;
-              return (
-                <div
-                  key={cat.id}
-                  className={`xmb-cat ${catIdx === i ? "active" : ""}`}
-                  onClick={() => {
-                    setCatIdx(i);
-                    setSelectedIdx(0);
-                  }}
-                >
-                  <div className="xmb-cat-icon">
-                    <Icon size={24} strokeWidth={1.5} color="white" />
-                  </div>
-                  <div className="xmb-cat-label" style={{ color: catIdx === i ? theme.colors.textPrimary : theme.colors.textSecondary }}>
-                    {cat.label}
-                  </div>
-                </div>
-              );
-            })}
+        </div>
+        <div className="section-meta"><span>{loading ? "Scanning library…" : `${visible.length} ${visible.length === 1 ? "title" : "titles"}`}</span><span title={scan.folder}><FolderOpen size={14} />{scan.folder || "Local games folder"}</span></div>
+        {scan.skipped > 0 && <p className="skip-note" role="status">{scan.skipped} invalid or unreadable JAR file(s) skipped.</p>}
+        <section className="library-content">
+          <div ref={resultsRef} className={`game-list ${layout}`} aria-label="Games">
+            {!visible.length ? <div className="empty-state"><Gamepad2 size={44} /><h2>{loading ? "Reading your games…" : query ? "No matching titles" : collection === "all" ? "Your library is empty" : "Nothing here yet"}</h2>
+              <p>{loading ? "Please wait a moment." : query ? "Try a different search." : collection === "favorites" ? "Star any title in your library to save it here." : collection === "played" ? "Launch a game to start building your play history." : "Add your legally obtained Java ME JAR files to your games folder."}</p>
+              {!loading && (query ? <button className="secondary-button" onClick={() => setQuery("")}>Clear search</button> : collection === "all" ? <button className="primary-button" onClick={() => setSettings(true)}><FolderOpen size={17} /> Configure library</button> : <button className="secondary-button" onClick={() => setCollection("all")}>All games</button>)}
+            </div> : visible.map(item => <GameCard key={item.path} game={item} selected={game?.path === item.path} running={running.has(item.path)} onSelect={() => setSelected(item.path)} onFavorite={() => favorite(item)} />)}
           </div>
-
-          <div className="xmb-separator" />
-
-          <div className="xmb-items" onMouseMove={handleMouseMove}>
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activeCat.id}
-                initial={theme.transitions.tabInitial}
-                animate={theme.transitions.tabEnter}
-                exit={theme.transitions.tabExit}
-                transition={{ duration: 0.3, ease: "easeOut" }}
-                style={{ width: "100%" }}
-              >
-                {activeCat.id === "game" ? (
-                  loading ? (
-                    <div className="flex items-center gap-3 text-indigo-200/30 font-light tracking-widest text-xs uppercase animate-pulse">
-                      <theme.icons.loading size={14} className="animate-spin" color="white" />
-                      Initializing Library...
-                    </div>
-                  ) : games.length === 0 ? (
-                    <div className="xmb-item selected">
-                      <div className="xmb-selection-bar" style={{ background: theme.colors.selectionBar }} />
-                      <div className="xmb-item-icon" style={{ backgroundColor: theme.colors.cardBg, borderColor: theme.colors.cardBorder }}>
-                        <theme.icons.empty size={28} strokeWidth={1.5} color="white" />
-                      </div>
-                      <div className="xmb-item-info">
-                        <div className="xmb-item-name" style={{ color: theme.colors.textPrimary }}>No Games Found</div>
-                        <div className="xmb-item-sub" style={{ color: theme.colors.textSecondary }}>Place .jar files in the games/ directory</div>
-                      </div>
-                    </div>
-                  ) : (
-                    games.map((game, i) => (
-                      <GameCard
-                        key={game.path}
-                        name={game.name}
-                        icon={game.icon}
-                        favorite={game.favorite}
-                        playtime={game.playtime}
-                        isRunning={runningGames.has(game.path)}
-                        onToggleFavorite={() => toggleFavorite(game)}
-                        selected={i === selectedIdx}
-                        onClick={() => {
-                          setSelectedIdx(i);
-                          if (i === selectedIdx) launchGame(game.path);
-                        }}
-                      />
-                    ))
-                  )
-                ) : activeCat.id === "settings" ? (
-                  <div className="flex flex-col gap-0">
-                    <div className="text-indigo-200/20 font-light tracking-[0.2em] text-[10px] uppercase mb-6 ml-2">
-                      System Appearance
-                    </div>
-                    {Object.values(themes).map((t, i) => (
-                      <div 
-                        key={t.id}
-                        className={`xmb-item ${selectedIdx === i ? "selected" : ""} ${theme.animations.cardHover}`}
-                        onClick={() => {
-                          setSelectedIdx(i);
-                          setTheme(t.id);
-                        }}
-                      >
-                        <div className="xmb-selection-bar" style={{ 
-                          background: theme.colors.selectionBar, 
-                          display: selectedIdx === i ? 'block' : 'none' 
-                        }} />
-                        <div className="xmb-item-icon" style={{ 
-                          backgroundColor: theme.colors.cardBg, 
-                          borderColor: theme.colors.cardBorder 
-                        }}>
-                          <theme.icons.settings size={28} strokeWidth={1.5} color="white" />
-                        </div>
-                        <div className="xmb-item-info">
-                          <div className="xmb-item-name" style={{ color: theme.colors.textPrimary }}>{t.name}</div>
-                          <div className="xmb-item-sub" style={{ color: theme.colors.textSecondary }}>
-                            {theme.id === t.id ? "Currently Active" : "Press Enter to apply"}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="xmb-item selected">
-                    <div className="xmb-selection-bar" style={{ background: theme.colors.selectionBar }} />
-                    <div className="xmb-item-icon" style={{ backgroundColor: theme.colors.cardBg, borderColor: theme.colors.cardBorder }}>
-                      <theme.icons.network size={28} strokeWidth={1.5} color="white" />
-                    </div>
-                    <div className="xmb-item-info">
-                      <div className="xmb-item-name" style={{ color: theme.colors.textPrimary }}>{activeCat.label}</div>
-                      <div className="xmb-item-sub" style={{ color: theme.colors.textSecondary }}>System Category Placeholder</div>
-                    </div>
-                  </div>
-                )}
-              </motion.div>
-            </AnimatePresence>
-          </div>
-
-          {selectedGame && (
-            <div className="xmb-detail">
-              <div className="xmb-detail-art" style={{ backgroundColor: theme.colors.cardBg, borderColor: theme.colors.cardBorder }}>
-                {launching ? (
-                  <div className="w-full h-full flex items-center justify-center animate-spin">
-                    <theme.icons.loading size={48} strokeWidth={1} color="white" />
-                  </div>
-                ) : selectedGame.icon ? (
-                  <img src={selectedGame.icon} className="w-32 h-32 object-contain" />
-                ) : (
-                  <theme.icons.game size={72} strokeWidth={1} color="white" style={{ opacity: 0.2 }} />
-                )}
-              </div>
-              <div className="xmb-detail-title" style={{ color: theme.colors.textPrimary }}>
-                {selectedGame.name}
-              </div>
-              <div className="xmb-detail-meta" style={{ color: theme.colors.textSecondary }}>
-                {runningGames.has(selectedGame.path) ? (
-                  <span className="flex items-center gap-2 text-green-400 font-bold uppercase tracking-widest text-[10px]">
-                    <span className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></span>
-                    Currently Running
-                  </span>
-                ) : launching ? "Executing Application..." : `J2ME Classic · Played ${Math.floor(selectedGame.playtime / 60)}m`}
-              </div>
-            </div>
-          )}
-
-          <div className="xmb-hints">
-            <div className="xmb-hint">
-              <div className="xmb-hint-btn triangle" style={{ color: theme.colors.accent, borderColor: theme.colors.accent }}>△</div>
-              <div className="xmb-hint-label" style={{ color: theme.colors.textSecondary }}>Options</div>
-            </div>
-            <div className="xmb-hint">
-              <div className="xmb-hint-btn circle">○</div>
-              <div className="xmb-hint-label" style={{ color: theme.colors.textSecondary }}>Back</div>
-            </div>
-            <div className="xmb-hint">
-              <div className="xmb-hint-btn cross">✕</div>
-              <div className="xmb-hint-label" style={{ color: theme.colors.textSecondary }}>Launch</div>
-            </div>
-          </div>
-        </motion.div>
-      </AnimatePresence>
-    </div>
-  );
+          {game && <aside className="detail-panel" aria-label="Selected game">
+            <div className="detail-top"><span>SELECTED TITLE</span>{running.has(game.path) && <span className="running-label"><i className="running-dot" /> Running</span>}</div>
+            <div className="detail-art"><GameArtwork game={game} size="large" /><div className="art-caption">J2ME • CLASSIC COLLECTION</div></div>
+            <h2>{game.name}</h2><p className="publisher">{game.vendor || "Java ME application"}{game.version ? ` · v${game.version}` : ""}</p>
+            <div className="detail-stat"><span><History size={15} /> Total playtime</span><strong>{formatPlaytime(game.playtime)}</strong></div>
+            <div className="detail-stat"><span><Star size={15} /> Collection</span><strong>{game.favorite ? "Favorite" : "Standard"}</strong></div>
+            <label className="engine-select">Launch engine<select value={engine} onChange={event => setEngine(event.target.value as Engine)}><option value="legacy">FreeJ2ME Legacy</option><option value="plus" disabled={!runtime?.plus_available}>FreeJ2ME-Plus</option></select></label>
+            <button className="primary-button launch-button" disabled={!engineReady || Boolean(launching) || running.has(game.path)} onClick={() => launch(game)}><Play size={18} fill="currentColor" />{running.has(game.path) ? "Already running" : launching === game.path ? "Starting…" : "Play game"}</button>
+            {!engineReady && <button className="text-button" onClick={() => setSettings(true)}>Check emulator setup <ChevronRight size={15} /></button>}
+            <p className="detail-foot">Games open in a separate emulator window. Use trusted JAR files only.</p>
+          </aside>}
+        </section>
+        <footer className="workspace-footer"><Keyboard size={15} /><span>Arrow keys to navigate titles · Enter to play</span><span>{running.size} running</span></footer>
+      </>}
+    </main>
+  </div>;
 }

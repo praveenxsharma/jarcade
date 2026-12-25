@@ -1,101 +1,32 @@
-import React from "react";
-import { useTheme } from "../theme/ThemeContext";
-import { Star } from "lucide-react";
+import { Gamepad2, Star } from "lucide-react";
+import type { Game } from "../model";
 
-interface GameCardProps {
-  name: string;
-  onClick: () => void;
-  selected: boolean;
-  icon?: string;
-  favorite: boolean;
-  playtime: number;
-  isRunning?: boolean;
-  onToggleFavorite: (e: React.MouseEvent) => void;
+export function GameArtwork({ game, size = "small" }: { game: Game; size?: "small" | "large" }) {
+  return <span className={`artwork artwork-${size}`} aria-hidden="true">
+    {game.icon ? <img src={game.icon} alt="" loading="lazy" decoding="async" />
+      : <Gamepad2 strokeWidth={1.3} />}
+  </span>;
 }
 
-const GameCard: React.FC<GameCardProps> = ({ 
-  name, 
-  onClick, 
-  selected, 
-  icon, 
-  favorite, 
-  playtime, 
-  isRunning,
-  onToggleFavorite 
-}) => {
-  const { theme } = useTheme();
-  const Icon = theme.icons.game;
-
-  return (
-    <div
-      onClick={onClick}
-      className={`xmb-item ${selected ? "selected" : ""} ${selected ? "" : theme.animations.cardHover}`}
-      style={{
-        color: theme.colors.textPrimary,
-      }}
-    >
-      <div 
-        className="xmb-selection-bar"
-        style={{
-          background: theme.colors.selectionBar,
-          display: selected ? 'block' : 'none'
-        }}
-      />
-      
-      <div 
-        className="xmb-item-icon"
-        style={{
-          backgroundColor: theme.styles.useGlassmorphism ? undefined : theme.colors.cardBg,
-          borderColor: theme.colors.cardBorder,
-        }}
-      >
-        {icon ? (
-          <img src={icon} alt={name} className="w-full h-full object-contain p-2 rounded-lg" />
-        ) : (
-          <Icon size={28} strokeWidth={1.5} color="white" />
-        )}
-
-        {/* Status Indicators Overlay */}
-        <div className="absolute top-[-6px] right-[-6px] flex gap-1">
-          {isRunning && (
-             <div className="bg-green-500 rounded-full p-1 shadow-lg border border-green-400 animate-pulse">
-                <div className="w-2 h-2 bg-white rounded-full"></div>
-             </div>
-          )}
-          {favorite && (
-            <div className="bg-yellow-500 rounded-full p-1 shadow-lg border border-yellow-400">
-              <Star size={10} fill="white" color="white" />
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="xmb-item-info">
-        <div className="flex items-center gap-2">
-          <div className="xmb-item-name" style={{ color: theme.colors.textPrimary }}>
-            {name.replace(/\.jar$/i, "")}
-          </div>
-          <button 
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleFavorite(e);
-            }}
-            className={`transition-opacity duration-300 ${selected ? 'opacity-100' : 'opacity-0'}`}
-          >
-            <Star 
-              size={14} 
-              fill={favorite ? "#eab308" : "none"} 
-              color={favorite ? "#eab308" : theme.colors.textSecondary} 
-              strokeWidth={1.5}
-            />
-          </button>
-        </div>
-        <div className="xmb-item-sub" style={{ color: isRunning ? "#4ade80" : theme.colors.textSecondary }}>
-          {isRunning ? "Running" : playtime > 0 ? `${Math.floor(playtime / 60)}m played` : "Never played"}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-export default GameCard;
+export default function GameCard({ game, selected, running, onSelect, onFavorite }: {
+  game: Game;
+  selected: boolean;
+  running: boolean;
+  onSelect: () => void;
+  onFavorite: () => void;
+}) {
+  return <article className={`game-card ${selected ? "selected" : ""}`}>
+    <button className="game-select" onClick={onSelect} aria-pressed={selected} data-game={game.path}>
+      <GameArtwork game={game} />
+      <span className="game-card-title">
+        <strong>{game.name}</strong>
+        <small>{running ? "Running now" : game.vendor || "Java ME"}</small>
+      </span>
+      {running && <span className="running-dot" aria-label="Running" />}
+    </button>
+    <button className={`icon-button favorite ${game.favorite ? "starred" : ""}`}
+      onClick={onFavorite} aria-pressed={game.favorite} aria-label={`${game.favorite ? "Remove" : "Add"} ${game.name} ${game.favorite ? "from" : "to"} favorites`}>
+      <Star size={17} fill={game.favorite ? "currentColor" : "none"} />
+    </button>
+  </article>;
+}
