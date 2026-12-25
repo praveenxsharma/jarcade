@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, io::{Read, Write}, path::Path};
 use zip::ZipArchive;
 
-const MANIFEST_LIMIT: u64 = 64 * 1024;
+pub(crate) const MANIFEST_LIMIT: u64 = 64 * 1024;
+const MANIFEST_PATHS: [&str; 6] = ["META-INF/MANIFEST.MF", "meta-inf/MANIFEST.MF", "META-INF/manifest.fm", "meta-inf/manifest.fm", "META-INF/manifest.mf", "meta-inf/manifest.mf"];
 const ICON_LIMIT: u64 = 256 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -57,25 +58,32 @@ pub fn write_library(path: &Path, data: &Library) -> Result<(), String> {
     result.map_err(|e| format!("Cannot update library metadata: {e}"))
 }
 
-fn read_bounded(mut input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read_bounded(mut input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     input.by_ref().take(limit + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit { return Err("Archive entry exceeds permitted size".into()); }
     Ok(bytes)
 }
 
-fn manifest_fields(bytes: &[u8]) -> HashMap<String, String> {
+pub(crate) fn manifest_fields(bytes: &[u8]) -> HashMap<String, String> {
     // Unfold continuations as bytes: UTF-8 sequences may span physical lines.
     // Ignore per-entry attributes after the main section.
     let mut unfolded: Vec<Vec<u8>> = Vec::new();
-    for line in bytes.split(|&b| b == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.is_empty() { break; }
-        if let Some(rest) = line.strip_prefix(b" ") {
-            if let Some(last) = unfolded.last_mut() { last.extend_from_slice(rest); }
-        } else {
-            unfolded.push(line.to_vec());
+    let mut start = 0;
+    let mut cursor = 0;
+    while cursor <= bytes.len() {
+        if cursor == bytes.len() || bytes[cursor] == b'\n' || bytes[cursor] == b'\r' {
+            let line = &bytes[start..cursor];
+            if line.is_empty() { break; }
+            if let Some(rest) = line.strip_prefix(b" ") {
+                if let Some(last) = unfolded.last_mut() { last.extend_from_slice(rest); }
+            } else {
+                unfolded.push(line.to_vec());
+            }
+            if cursor < bytes.len() && bytes[cursor] == b'\r' && bytes.get(cursor + 1) == Some(&b'\n') { cursor += 1; }
+            start = cursor + 1;
         }
+        cursor += 1;
     }
     let mut fields = HashMap::new();
     for bytes in unfolded {
@@ -92,10 +100,41 @@ pub fn jar_extension(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jar"))
 }
 
+fn game_manifest(archive: &mut ZipArchive<fs::File>) -> Result<HashMap<String, String>, String> {
+    let name = MANIFEST_PATHS.iter().find(|name| archive.index_for_name(name).is_some())
+        .ok_or("No supported JAR manifest")?;
+    let entry = archive.by_name(name).map_err(|e| e.to_string())?;
+    Ok(manifest_fields(&read_bounded(entry, MANIFEST_LIMIT)?))
+}
+
 pub fn manifest(path: &Path) -> Result<HashMap<String, String>, String> {
     let mut zip = ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let entry = zip.by_name("META-INF/MANIFEST.MF").map_err(|e| e.to_string())?;
-    Ok(manifest_fields(&read_bounded(entry, MANIFEST_LIMIT)?))
+    game_manifest(&mut zip)
+}
+
+pub(crate) fn entrypoint(fields: &HashMap<String, String>) -> Option<(&str, &str)> {
+    let mut parts = fields.get("midlet-1")?.splitn(3, ',').map(str::trim);
+    let title = parts.next()?;
+    let _icon = parts.next()?;
+    let class = parts.next()?;
+    if title.is_empty() || class.is_empty() { return None; }
+    Some((title, class))
+}
+
+pub(crate) fn has_midlet_entrypoint(path: &Path, fields: &HashMap<String, String>) -> bool {
+    let Some((_, class)) = entrypoint(fields) else { return false };
+    let Ok(file) = fs::File::open(path) else { return false };
+    let Ok(archive) = ZipArchive::new(file) else { return false };
+    archive.index_for_name(&format!("{}.class", class.replace('.', "/"))).is_some()
+}
+
+pub fn legacy_suite(path: &Path) -> Result<String, String> {
+    let fields = manifest(path)?;
+    let (name, _) = entrypoint(&fields).ok_or("Legacy FreeJ2ME requires a valid MIDlet-1 definition.")?;
+    if !has_midlet_entrypoint(path, &fields) { return Err("The legacy MIDlet entrypoint class is missing.".into()); }
+    let suite = name.replace(':', "");
+    if suite.trim().is_empty() { return Err("Invalid legacy game save namespace.".into()); }
+    Ok(suite)
 }
 
 pub fn validate_plus(path: &Path) -> Result<(), String> {
@@ -105,15 +144,17 @@ pub fn validate_plus(path: &Path) -> Result<(), String> {
         || fields.get("implementation-title").map(String::as_str) != Some("FreeJ2ME-Plus") {
         return Err("Select the standalone freej2me_plus.jar, not the libretro core or legacy engine.".into());
     }
+    let mut archive = ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut class = archive.by_name("org/recompile/freej2me/FreeJ2ME.class").map_err(|_| "The standalone Plus entrypoint class is missing.")?;
+    let mut signature = [0u8; 4];
+    class.read_exact(&mut signature).map_err(|_| "The Plus entrypoint is incomplete.")?;
+    if signature != [0xca, 0xfe, 0xba, 0xbe] { return Err("The Plus entrypoint is not a Java class.".into()); }
     Ok(())
 }
 
 pub fn game_from_jar(path: &Path, library: &Library) -> Result<Game, String> {
     let mut archive = ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let fields = {
-        let entry = archive.by_name("META-INF/MANIFEST.MF").map_err(|e| e.to_string())?;
-        manifest_fields(&read_bounded(entry, MANIFEST_LIMIT)?)
-    };
+    let fields = game_manifest(&mut archive)?;
     let midlet = fields.get("midlet-1").map(|v| v.splitn(3, ',').map(str::trim).collect::<Vec<_>>());
     let name = fields.get("midlet-name").filter(|s| !s.is_empty()).cloned()
         .or_else(|| midlet.as_ref().and_then(|v| v.first()).filter(|v| !v.is_empty()).map(|v| (*v).to_string()))
@@ -162,6 +203,8 @@ mod tests {
         let mut writer = ZipWriter::new(fs::File::create(&jar).unwrap());
         writer.start_file("META-INF/MANIFEST.MF", SimpleFileOptions::default()).unwrap();
         writer.write_all(b"Manifest-Version: 1.0\r\nMain-Class: org.recompile.freej2me.FreeJ2ME\r\nImplementation-Title: FreeJ2ME-Plus\r\n").unwrap();
+        writer.start_file("org/recompile/freej2me/FreeJ2ME.class", SimpleFileOptions::default()).unwrap();
+        writer.write_all(&[0xca, 0xfe, 0xba, 0xbe]).unwrap();
         writer.finish().unwrap();
         assert!(validate_plus(&jar).is_ok());
         let other = directory.join("libretro.jar");
