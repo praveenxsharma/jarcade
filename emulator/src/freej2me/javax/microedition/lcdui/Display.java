@@ -41,7 +41,7 @@ public class Display
 	public static final int COLOR_HIGHLIGHTED_BORDER = 5;
 
 
-	private Displayable current;
+	private volatile Displayable current;
 
 	private static Display display;
 

@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.awt.event.KeyEvent;
 
 import javax.microedition.lcdui.Display;
+import javax.microedition.lcdui.Displayable;
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.game.GameCanvas;
 import javax.microedition.lcdui.Image;
@@ -90,37 +91,50 @@ public class MobilePlatform
 		painter = r;
 	}
 
-	public void keyPressed(int keycode)
-	{
-		keyState.press(keycode, gameMask(keycode));
-		Mobile.getDisplay().getCurrent().keyPressed(keycode);
-	}
+    private Displayable currentDisplayable() {
+        Display display = Mobile.getDisplay();
+        return display == null ? null : display.getCurrent();
+    }
 
-	public void keyReleased(int keycode)
-	{
-		keyState.release(keycode);
-		Mobile.getDisplay().getCurrent().keyReleased(keycode);
-	}
+    private boolean deliverKey(Displayable display, int mask) {
+        return display != null && (mask == 0 || !(display instanceof GameCanvas)
+            || !((GameCanvas) display).suppressesGameKeyEvents());
+    }
 
-	public void keyRepeated(int keycode)
-	{
-		Mobile.getDisplay().getCurrent().keyRepeated(keycode);
-	}
+    public void keyPressed(int keycode) {
+        Displayable display = currentDisplayable();
+        if (display == null) return;
+        int mask = gameMask(keycode);
+        keyState.press(keycode, mask);
+        if (deliverKey(display, mask)) display.keyPressed(keycode);
+    }
 
-	public void pointerDragged(int x, int y)
-	{
-		Mobile.getDisplay().getCurrent().pointerDragged(x, y);
-	}
+    public void keyReleased(int keycode) {
+        Displayable display = currentDisplayable();
+        int mask = gameMask(keycode);
+        keyState.release(keycode);
+        if (deliverKey(display, mask)) display.keyReleased(keycode);
+    }
 
-	public void pointerPressed(int x, int y)
-	{
-		Mobile.getDisplay().getCurrent().pointerPressed(x, y);
-	}
+    public void keyRepeated(int keycode) {
+        Displayable display = currentDisplayable();
+        if (deliverKey(display, gameMask(keycode))) display.keyRepeated(keycode);
+    }
 
-	public void pointerReleased(int x, int y)
-	{
-		Mobile.getDisplay().getCurrent().pointerReleased(x, y);
-	}
+    public void pointerDragged(int x, int y) {
+        Displayable display = currentDisplayable();
+        if (display != null) display.pointerDragged(x, y);
+    }
+
+    public void pointerPressed(int x, int y) {
+        Displayable display = currentDisplayable();
+        if (display != null) display.pointerPressed(x, y);
+    }
+
+    public void pointerReleased(int x, int y) {
+        Displayable display = currentDisplayable();
+        if (display != null) display.pointerReleased(x, y);
+    }
 
     public int readKeyStates() { return keyState.read(); }
 

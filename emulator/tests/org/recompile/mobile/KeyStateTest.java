@@ -5,7 +5,12 @@ public final class KeyStateTest {
         if (expected != actual) throw new AssertionError(expected + " != " + actual);
     }
     private static final class TestCanvas extends javax.microedition.lcdui.game.GameCanvas {
-        TestCanvas() { super(false); }
+        int presses, releases, repeats;
+        TestCanvas() { this(false); }
+        TestCanvas(boolean suppress) { super(suppress); }
+        public void keyPressed(int key) { presses++; }
+        public void keyReleased(int key) { releases++; }
+        public void keyRepeated(int key) { repeats++; }
     }
     public static void main(String[] args) {
         try { run(); } catch (Throwable error) { error.printStackTrace(); System.exit(1); }
@@ -31,6 +36,10 @@ public final class KeyStateTest {
         check(0, tracker.read());
         MobilePlatform platform = new MobilePlatform(16, 16);
         Mobile.setPlatform(platform);
+        // Input may arrive while the emulator window is opening, before a display exists.
+        platform.keyPressed(Mobile.KEY_NUM2);
+        platform.keyReleased(Mobile.KEY_NUM2);
+        platform.pointerPressed(0, 0);
         javax.microedition.lcdui.Display display = new javax.microedition.lcdui.Display();
         TestCanvas canvas = new TestCanvas();
         display.setCurrent(canvas);
@@ -52,6 +61,21 @@ public final class KeyStateTest {
         check(fire, canvas.getKeyStates());
         display.setCurrent(new TestCanvas());
         check(0, canvas.getKeyStates());
+        Mobile.motorola = false;
+        TestCanvas pollingOnly = new TestCanvas(true);
+        display.setCurrent(pollingOnly);
+        platform.keyPressed(Mobile.KEY_NUM5);
+        platform.keyRepeated(Mobile.KEY_NUM5);
+        platform.keyReleased(Mobile.KEY_NUM5);
+        check(fire, pollingOnly.getKeyStates());
+        check(0, pollingOnly.presses);
+        check(0, pollingOnly.repeats);
+        check(0, pollingOnly.releases);
+        // A soft key is not a defined game action; it still generates callbacks.
+        platform.keyPressed(Mobile.NOKIA_SOFT1);
+        platform.keyReleased(Mobile.NOKIA_SOFT1);
+        check(1, pollingOnly.presses);
+        check(1, pollingOnly.releases);
         System.out.println("Key-state regression checks passed");
         System.exit(0); // Display uses a non-daemon timer.
     }

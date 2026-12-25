@@ -64,6 +64,9 @@ public abstract class GameCanvas extends Canvas
 		flushGraphics(0, 0, width, height);
 	}
 
+	/** Emulator-internal check for the constructor's MIDP input policy. */
+	public boolean suppressesGameKeyEvents() { return suppressKeyEvents; }
+
 	public int getKeyStates() // found in use
 	{
 		return Mobile.getDisplay() != null && Mobile.getDisplay().getCurrent() == this
