@@ -28,6 +28,7 @@ fn update_library<T>(app: &tauri::AppHandle, update: impl FnOnce(&mut Library) -
     let state = app.state::<AppState>();
     let _guard = state.metadata.lock().map_err(|_| "Library lock unavailable")?;
     let path = library_path(app)?;
+    let _file_lock = library::lock_library(&path)?;
     let mut library = read_library(&path)?;
     let result = update(&mut library);
     write_library(&path, &library)?;
@@ -38,7 +39,9 @@ fn update_library<T>(app: &tauri::AppHandle, update: impl FnOnce(&mut Library) -
 fn get_library_data(app: tauri::AppHandle) -> Result<Library, String> {
     let state = app.state::<AppState>();
     let _guard = state.metadata.lock().map_err(|_| "Library lock unavailable")?;
-    read_library(&library_path(&app)?)
+    let path = library_path(&app)?;
+    let _file_lock = library::lock_library(&path)?;
+    read_library(&path)
 }
 
 #[tauri::command]
@@ -71,8 +74,12 @@ fn bundled_emulator(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         let path = dir.join("resources/freej2me.jar");
         if path.is_file() { return fs::canonicalize(path).map_err(|e| e.to_string()); }
     }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/freej2me.jar");
-    fs::canonicalize(dev).map_err(|_| "Bundled engine missing. Build JArcade from source.".into())
+    #[cfg(debug_assertions)]
+    {
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/freej2me.jar");
+        if dev.is_file() { return fs::canonicalize(dev).map_err(|e| e.to_string()); }
+    }
+    Err("Bundled engine missing. Build or reinstall JArcade.".into())
 }
 
 fn games_root(app: &tauri::AppHandle, library: &Library) -> Result<PathBuf, String> {
@@ -144,7 +151,9 @@ struct RuntimeStatus { java_available: bool, legacy_available: bool, plus_availa
 async fn get_runtime_status(app: tauri::AppHandle) -> Result<RuntimeStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let lib = get_library_data(app.clone())?;
-        let java_available = Command::new("java").arg("-version").output().map(|output| output.status.success()).unwrap_or(false);
+        let java_available = Command::new("java").arg("-version").output().map(|output| {
+            output.status.success() && launch::java_version_supported(&String::from_utf8_lossy(&output.stderr))
+        }).unwrap_or(false);
         Ok(RuntimeStatus {
             java_available,
             legacy_available: bundled_emulator(&app).is_ok(),
@@ -216,10 +225,11 @@ fn launch_game_inner(app: tauri::AppHandle, game_path: String, engine: Engine) -
     })?;
     running.insert(canonical.clone(), RunningGame { display_path: game_path.clone(), legacy_namespace });
     drop(running);
+    drop(state);
     let _ = app.emit("game-started", &game_path);
     std::thread::spawn(move || {
-        let _staging = plus_input;
-        let _profile = plus_lock;
+        let staging = plus_input;
+        let profile = plus_lock;
         let start = std::time::Instant::now();
         let marker = readiness.as_ref().map(|session| session.path().join("ready"));
         let mut ready_at = None;
@@ -249,13 +259,20 @@ fn launch_game_inner(app: tauri::AppHandle, game_path: String, engine: Engine) -
                     }) { let _ = app.emit("game-error", error); }
                 }
                 if !status.success() {
-                    let _ = app.emit("game-error", format!("Emulator exited with {status}"));
+                    let diagnostic = readiness.as_ref().and_then(|session| {
+                        let file = fs::File::open(session.path().join("error.txt")).ok()?;
+                        let bytes = library::read_bounded(file, 4096).ok()?;
+                        String::from_utf8(bytes).ok()
+                    });
+                    let _ = app.emit("game-error", diagnostic.unwrap_or_else(|| format!("Emulator exited with {status}")));
                 } else if marker.is_some() && ready_at.is_none() {
                     let _ = app.emit("game-error", "Legacy emulator exited before the MIDlet finished starting.");
                 }
             }
             Err(error) => { let _ = app.emit("game-error", format!("Could not wait for emulator: {error}")); }
         }
+        drop(staging);
+        drop(profile);
         if let Ok(mut running) = app.state::<AppState>().running_games.lock() { running.remove(&canonical); }
         let _ = app.emit("game-exited", &game_path);
     });

@@ -11,7 +11,13 @@ impl ScopedDirectory {
         for _ in 0..100 {
             let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!("jarcade-{purpose}-{}-{id}", std::process::id()));
-            match fs::create_dir(&path) {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.to_string()),
@@ -30,6 +36,14 @@ impl Drop for ScopedDirectory {
 // and literal '+' for that one decoding step. Legacy needs a direct URL.
 pub fn plus_cli_arg(file_uri: &str) -> String {
     file_uri.replace('%', "%25").replace('+', "%2B")
+}
+
+pub fn java_version_supported(version: &str) -> bool {
+    // Oracle/OpenJDK use quoted 1.8.x or modern major versions in -version.
+    let Some(token) = version.split('"').nth(1) else { return false };
+    let parts: Vec<_> = token.split(['.', '-', '+', '_']).collect();
+    let number = if parts.first() == Some(&"1") { parts.get(1) } else { parts.first() };
+    number.and_then(|part| part.parse::<u16>().ok()).is_some_and(|major| major >= 8)
 }
 
 pub struct PlusInput {
@@ -114,6 +128,14 @@ mod tests {
     fn plus_preserves_file_uri_through_upstream_decode() {
         assert_eq!(plus_cli_arg("file:///games/Space%20Name+Test%23%25%C3%A9.jar"),
                    "file:///games/Space%2520Name%2BTest%2523%2525%25C3%25A9.jar");
+    }
+
+    #[test]
+    fn requires_java_8_or_newer() {
+        assert!(java_version_supported("openjdk version \"17.0.21\""));
+        assert!(java_version_supported("java version \"1.8.0_341\""));
+        assert!(!java_version_supported("java version \"1.7.0_99\""));
+        assert!(!java_version_supported("not Java"));
     }
 
     #[test]

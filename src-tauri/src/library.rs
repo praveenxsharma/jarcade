@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, io::{Read, Write}, path::{Path, PathBuf}, time::SystemTime};
+use std::{collections::HashMap, fs, sync::atomic::{AtomicU64, Ordering}, io::{Read, Write}, path::{Path, PathBuf}, time::SystemTime};
 use zip::ZipArchive;
 
 pub(crate) const MANIFEST_LIMIT: u64 = 64 * 1024;
@@ -9,6 +9,7 @@ const ICON_LIMIT: u64 = 256 * 1024;
 const ARCHIVE_LIMIT: u64 = 256 * 1024 * 1024;
 const ARCHIVE_ENTRIES: usize = 20_000;
 pub(crate) const ICON_BATCH_LIMIT: usize = 12;
+static NEXT_PENDING: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct GamePersistentData {
@@ -45,12 +46,22 @@ pub fn read_library(path: &Path) -> Result<Library, String> {
     }
 }
 
-// All calls are serialized by AppState. A failed write leaves the old data intact.
+// Same-directory replacement with exclusive temporary files. The caller
+// holds an OS metadata lock in addition to its in-process mutex.
 pub fn write_library(path: &Path, data: &Library) -> Result<(), String> {
-    let temp = path.with_extension("json.pending");
     let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
+    let mut allocated = None;
+    for _ in 0..100 {
+        let id = NEXT_PENDING.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("pending-{}-{id}", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => { allocated = Some((temp, file)); break; }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let (temp, mut file) = allocated.ok_or("Cannot allocate temporary metadata file")?;
     let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
@@ -59,6 +70,13 @@ pub fn write_library(path: &Path, data: &Library) -> Result<(), String> {
     })();
     if result.is_err() { let _ = fs::remove_file(&temp); }
     result.map_err(|e| format!("Cannot update library metadata: {e}"))
+}
+
+pub(crate) fn lock_library(path: &Path) -> Result<fs::File, String> {
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path.with_extension("json.lock")).map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| format!("Cannot lock library metadata: {e}"))?;
+    Ok(file)
 }
 
 pub(crate) fn read_bounded(mut input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
@@ -92,7 +110,7 @@ pub(crate) fn manifest_fields(bytes: &[u8]) -> HashMap<String, String> {
     for bytes in unfolded {
         if let Ok(line) = String::from_utf8(bytes) {
             if let Some((name, value)) = line.split_once(':') {
-                fields.entry(name.to_ascii_lowercase()).or_insert_with(|| value.trim().to_owned());
+                fields.insert(name.to_ascii_lowercase(), value.trim().to_owned());
             }
         }
     }
@@ -173,8 +191,9 @@ pub fn game_from_jar(path: &Path, library: &Library) -> Result<Game, String> {
         .unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
     let path = path.to_str().ok_or("Game path is not valid UTF-8")?.to_owned();
     let saved = library.games.get(&path).cloned().unwrap_or_default();
+    fn display_text(value: &str) -> String { value.chars().take(512).collect() }
     Ok(Game {
-        name, path, icon: None, vendor: fields.get("midlet-vendor").cloned(), version: fields.get("midlet-version").cloned(),
+        name: display_text(&name), path, icon: None, vendor: fields.get("midlet-vendor").map(|v| display_text(v)), version: fields.get("midlet-version").map(|v| display_text(v)),
         favorite: saved.favorite, playtime: saved.playtime,
     })
 }
