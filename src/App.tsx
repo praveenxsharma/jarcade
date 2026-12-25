@@ -150,7 +150,7 @@ export default function App() {
     if (event.target instanceof HTMLElement && event.target.closest(".favorite")) return;
     const index = visible.indexOf(game);
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
-      const columns = layout === "grid" ? Math.max(1, Math.round((resultsRef.current?.clientWidth || 1) / 240)) : 1;
+      const columns = layout === "grid" ? Math.max(1, (resultsRef.current ? getComputedStyle(resultsRef.current).gridTemplateColumns.split(" ").length : 1)) : 1;
       const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" ? -columns : columns;
       const next = visible[Math.max(0, Math.min(visible.length - 1, index + delta))];
       if (next) {
@@ -172,12 +172,12 @@ export default function App() {
       <p className="sidebar-label">COLLECTION</p>
       <nav>
         {collections.map(({ id, title, icon: Icon }) => <button key={id} className={`nav-link ${!settings && collection === id ? "active" : ""}`}
-          aria-current={!settings && collection === id ? "page" : undefined} onClick={() => { setSettings(false); setCollection(id); }}>
+          aria-label={title} aria-current={!settings && collection === id ? "page" : undefined} onClick={() => { setSettings(false); setCollection(id); }}>
           <Icon size={19} /><span>{title}</span><b>{counts[id]}</b>
         </button>)}
       </nav>
       <p className="sidebar-label system-label">SYSTEM</p>
-      <button className={`nav-link ${settings ? "active" : ""}`} aria-current={settings ? "page" : undefined} onClick={() => { setSettings(true); setNotice(null); }}>
+      <button className={`nav-link ${settings ? "active" : ""}`} aria-label="Settings" aria-current={settings ? "page" : undefined} onClick={() => { setSettings(true); setNotice(null); }}>
         <Settings size={19} /><span>Settings</span>
       </button>
       <div className="sidebar-footer">
