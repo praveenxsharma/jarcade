@@ -66,6 +66,7 @@ public abstract class GameCanvas extends Canvas
 
 	public int getKeyStates() // found in use
 	{
-		return isShown() ? Mobile.getPlatform().readKeyStates() : 0;
+		return Mobile.getDisplay() != null && Mobile.getDisplay().getCurrent() == this
+			? Mobile.getPlatform().readKeyStates() : 0;
 	}
 }
