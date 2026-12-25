@@ -40,7 +40,8 @@ pub fn plus_cli_arg(file_uri: &str) -> String {
 
 pub fn java_version_supported(version: &str) -> bool {
     // Oracle/OpenJDK use quoted 1.8.x or modern major versions in -version.
-    let Some(token) = version.split('"').nth(1) else { return false };
+    let Some(token) = version.lines().find(|line| line.starts_with("java version ") || line.starts_with("openjdk version "))
+        .and_then(|line| line.split('"').nth(1)) else { return false };
     let parts: Vec<_> = token.split(['.', '-', '+', '_']).collect();
     let number = if parts.first() == Some(&"1") { parts.get(1) } else { parts.first() };
     number.and_then(|part| part.parse::<u16>().ok()).is_some_and(|major| major >= 8)
@@ -51,7 +52,7 @@ pub struct PlusInput {
     _staging: Option<ScopedDirectory>,
 }
 
-pub fn prepare_plus_input(game: &Path, temp_root: &Path) -> Result<PlusInput, String> {
+pub(crate) fn matching_descriptor(game: &Path) -> Result<Option<PathBuf>, String> {
     let parent = game.parent().ok_or("Game directory missing")?;
     let stem = game.file_stem().and_then(|s| s.to_str()).ok_or("Unsupported game filename")?;
     let mut descriptors = Vec::new();
@@ -68,7 +69,11 @@ pub fn prepare_plus_input(game: &Path, temp_root: &Path) -> Result<PlusInput, St
         descriptors.push(path);
     }
     if descriptors.len() > 1 { return Err("Multiple matching JAD/MSD descriptors. Keep only the intended sidecar before launching Plus.".into()); }
-    let Some(descriptor) = descriptors.pop() else {
+    Ok(descriptors.pop())
+}
+
+pub fn prepare_plus_input(game: &Path, temp_root: &Path) -> Result<PlusInput, String> {
+    let Some(descriptor) = matching_descriptor(game)? else {
         return Ok(PlusInput { jar: game.to_path_buf(), _staging: None });
     };
     let descriptor_bytes = read_bounded(File::open(&descriptor).map_err(|e| e.to_string())?, MANIFEST_LIMIT)?;

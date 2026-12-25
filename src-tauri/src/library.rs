@@ -182,9 +182,30 @@ pub fn validate_plus(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn game_fields(path: &Path, archive: &mut ZipArchive<fs::File>) -> Result<HashMap<String, String>, String> {
+    let mut fields = match game_manifest(archive) {
+        Ok(fields) => fields,
+        Err(error) if error == "No supported JAR manifest" => HashMap::new(),
+        Err(error) => return Err(error),
+    };
+    // Some JAD-distributed games supply their application entrypoint and
+    // metadata in a matching local descriptor. Expose them to Plus, while
+    // legacy_suite() still strictly requires its own JAR manifest and class.
+    if entrypoint(&fields).is_none() {
+        if let Some(descriptor) = crate::launch::matching_descriptor(path)? {
+            let descriptor = manifest_fields(&read_bounded(fs::File::open(descriptor).map_err(|e| e.to_string())?, MANIFEST_LIMIT)?);
+            for (name, value) in descriptor {
+                fields.entry(name).or_insert(value);
+            }
+        }
+        if fields.is_empty() { return Err("No JAR or descriptor metadata".into()); }
+    }
+    Ok(fields)
+}
+
 pub fn game_from_jar(path: &Path, library: &Library) -> Result<Game, String> {
     let mut archive = open_archive(path)?;
-    let fields = game_manifest(&mut archive)?;
+    let fields = game_fields(path, &mut archive)?;
     let midlet = fields.get("midlet-1").map(|v| v.splitn(3, ',').map(str::trim).collect::<Vec<_>>());
     let name = fields.get("midlet-name").filter(|s| !s.is_empty()).cloned()
         .or_else(|| midlet.as_ref().and_then(|v| v.first()).filter(|v| !v.is_empty()).map(|v| (*v).to_string()))
@@ -202,7 +223,7 @@ pub fn game_from_jar(path: &Path, library: &Library) -> Result<Game, String> {
 // resolves individual icons; cached results are invalidated by file metadata.
 fn game_icon(path: &Path) -> Option<String> {
     let mut archive = open_archive(path).ok()?;
-    let fields = game_manifest(&mut archive).ok()?;
+    let fields = game_fields(path, &mut archive).ok()?;
     let midlet = fields.get("midlet-1").map(|v| v.splitn(3, ',').map(str::trim).collect::<Vec<_>>());
     let icon_path = fields.get("midlet-icon").map(String::as_str)
         .filter(|s| !s.is_empty()).or_else(|| midlet.as_ref().and_then(|v| v.get(1)).copied());
@@ -363,6 +384,22 @@ mod tests {
         fixture(&original, 14000);
         assert_ne!(cache.get(&original).unwrap(), old);
         assert!(cache.bytes <= 40_000);
+    }
+    #[test]
+    fn descriptor_only_titles_are_visible_but_legacy_requires_a_manifest() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+        let root = crate::launch::ScopedDirectory::create(&std::env::temp_dir(), "descriptor-library").unwrap();
+        let jar = root.path().join("Pair.JAR");
+        let mut writer = ZipWriter::new(fs::File::create(&jar).unwrap());
+        writer.start_file("demo/Main.class", SimpleFileOptions::default()).unwrap();
+        writer.write_all(&[0xca, 0xfe, 0xba, 0xbe]).unwrap();
+        writer.finish().unwrap();
+        fs::write(root.path().join("pair.JAD"), b"MIDlet-1: Invented descriptor title,,demo.Main\n").unwrap();
+        let game = game_from_jar(&jar, &Library::default()).unwrap();
+        assert_eq!(game.name, "Invented descriptor title");
+        assert!(legacy_suite(&jar).is_err());
+        let input = crate::launch::prepare_plus_input(&jar, root.path()).unwrap();
+        assert!(input.jar.with_extension("jad").is_file());
     }
     #[test]
     fn old_library_schema_preserved() {

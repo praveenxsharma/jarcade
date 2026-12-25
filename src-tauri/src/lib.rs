@@ -152,7 +152,7 @@ async fn get_runtime_status(app: tauri::AppHandle) -> Result<RuntimeStatus, Stri
     tauri::async_runtime::spawn_blocking(move || {
         let lib = get_library_data(app.clone())?;
         let java_available = Command::new("java").arg("-version").output().map(|output| {
-            output.status.success() && launch::java_version_supported(&String::from_utf8_lossy(&output.stderr))
+            output.status.success() && (launch::java_version_supported(&String::from_utf8_lossy(&output.stderr)) || launch::java_version_supported(&String::from_utf8_lossy(&output.stdout)))
         }).unwrap_or(false);
         Ok(RuntimeStatus {
             java_available,
