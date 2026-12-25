@@ -154,6 +154,38 @@ mod tests {
         assert!(jar_extension(Path::new("a.JAR")));
     }
     #[test]
+    fn validates_only_standalone_plus_and_preserves_legacy_data() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+        let directory = std::env::temp_dir().join(format!("jarcade-library-unit-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let jar = directory.join("plus.jar");
+        let mut writer = ZipWriter::new(fs::File::create(&jar).unwrap());
+        writer.start_file("META-INF/MANIFEST.MF", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"Manifest-Version: 1.0\r\nMain-Class: org.recompile.freej2me.FreeJ2ME\r\nImplementation-Title: FreeJ2ME-Plus\r\n").unwrap();
+        writer.finish().unwrap();
+        assert!(validate_plus(&jar).is_ok());
+        let other = directory.join("libretro.jar");
+        let mut writer = ZipWriter::new(fs::File::create(&other).unwrap());
+        writer.start_file("META-INF/MANIFEST.MF", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"Manifest-Version: 1.0\nMain-Class: org.recompile.freej2me.Libretro\nImplementation-Title: FreeJ2ME-Plus\n").unwrap();
+        writer.finish().unwrap();
+        assert!(validate_plus(&other).is_err());
+        let data_path = directory.join("library.json");
+        let mut lib = Library::default();
+        lib.games.insert("game".into(), GamePersistentData { favorite: true, playtime: 30 });
+        write_library(&data_path, &lib).unwrap();
+        lib.plus_jar = Some(jar.to_string_lossy().into_owned());
+        write_library(&data_path, &lib).unwrap();
+        let loaded = read_library(&data_path).unwrap();
+        assert_eq!(loaded.games["game"].playtime, 30);
+        assert!(loaded.games["game"].favorite);
+        assert!(loaded.plus_jar.is_some());
+        fs::write(&data_path, b"corrupt metadata").unwrap();
+        assert!(read_library(&data_path).is_err());
+        assert_eq!(fs::read(&data_path).unwrap(), b"corrupt metadata");
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
     fn old_library_schema_preserved() {
         let library: Library = serde_json::from_str(r#"{"games":{"demo":{"favorite":true,"playtime":30}},"active_theme":"minimal"}"#).unwrap();
         assert_eq!(library.games["demo"].playtime, 30);

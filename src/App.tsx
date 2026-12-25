@@ -107,6 +107,7 @@ export default function App() {
     try {
       const value = await invoke<boolean>("toggle_favorite", { gamePath: game.path });
       setScan(prev => ({ ...prev, games: prev.games.map(g => g.path === game.path ? { ...g, favorite: value } : g) }));
+      if (loading) refresh();
     } catch (err) { setError(String(err)); }
     finally { favoriteBusy.current.delete(game.path); }
   }
