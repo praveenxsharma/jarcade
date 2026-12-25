@@ -298,8 +298,6 @@ pub fn run() {
     env_logger::init();
     tauri::Builder::default()
         .manage(AppState::default())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             scan_directory, get_game_icons, launch_game, get_library_data, set_theme, save_preferences,
             toggle_favorite, get_running_games, get_runtime_status
