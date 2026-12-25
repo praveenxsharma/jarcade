@@ -28,6 +28,7 @@ MOCK = r"""
     games.find(g=>g.path===path).playtime += 65;
     emit('game-exited',path);
   };
+  window.testFail = path => { emit('game-error', 'Emulator failed (synthetic)'); window.testExit(path); };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener(){}};
   window.__TAURI_INTERNALS__ = {
     transformCallback(fn) {callbacks.set(++nextId,fn); return nextId},
@@ -93,6 +94,12 @@ def main():
             page.evaluate("window.testExit('/games/blue.jar')")
             expect(page.get_by_role("button",name="Play game")).to_be_enabled()
             expect(page.locator(".detail-panel")).to_contain_text("3m")
+            page.get_by_role("button",name="Play game").click()
+            page.evaluate("window.testFail('/games/blue.jar')")
+            expect(page.get_by_role("button",name="Play game")).to_be_enabled()
+            expect(page.get_by_role("alert")).to_contain_text("Emulator failed (synthetic)")
+            page.get_by_role("button",name="Dismiss error").click()
+            expect(page.get_by_role("alert")).to_have_count(0)
             for width,height in [(1280,800),(800,600),(380,720)]:
                 page.set_viewport_size({"width":width,"height":height})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"Overflow at {width}"

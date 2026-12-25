@@ -7,6 +7,7 @@ interface ThemeContextType {
   setTheme: (id: string) => Promise<void>;
   isLoading: boolean;
   error: string | null;
+  clearError: () => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
@@ -39,7 +40,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     finally { busy.current = false; }
   }
 
-  return <ThemeContext.Provider value={{ theme, setTheme, isLoading, error }}>{children}</ThemeContext.Provider>;
+  return <ThemeContext.Provider value={{ theme, setTheme, isLoading, error, clearError: () => setError(null) }}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

@@ -18,10 +18,11 @@ function StatusChip({ ready, label }: { ready: boolean; label: string }) {
 }
 
 export default function App() {
-  const { theme, setTheme, error: themeError } = useTheme();
+  const { theme, setTheme, error: themeError, clearError: clearThemeError } = useTheme();
   const [scan, setScan] = useState<ScanResult>({ games: [], folder: "", skipped: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [collection, setCollection] = useState<Collection>("all");
   const [settings, setSettings] = useState(false);
   const [query, setQuery] = useState("");
@@ -47,9 +48,9 @@ export default function App() {
     setLoading(true);
     try {
       const next = await invoke<ScanResult>("scan_directory");
-      if (id === refreshId.current) { setScan(next); setError(null); }
+      if (id === refreshId.current) { setScan(next); setScanError(null); }
     } catch (err) {
-      if (id === refreshId.current) setError(String(err));
+      if (id === refreshId.current) setScanError(String(err));
     } finally {
       if (id === refreshId.current) setLoading(false);
     }
@@ -192,7 +193,7 @@ export default function App() {
         <div className="breadcrumb">JArcade <ChevronRight size={13} /> <span>{settings ? "Settings" : collections.find(c => c.id === collection)?.title}</span></div>
         <button className="secondary-button refresh" onClick={() => { refresh(); refreshRuntime(); }} disabled={loading}><RefreshCw size={16} className={loading ? "spin" : ""} /> Refresh</button>
       </header>
-      {(error || themeError) && <div className="banner error" role="alert"><CircleAlert size={19} /><span>{error || themeError}</span><button className="icon-button" onClick={() => setError(null)} aria-label="Dismiss error"><X size={17} /></button></div>}
+      {(error || scanError || themeError) && <div className="banner error" role="alert"><CircleAlert size={19} /><span>{error || scanError || themeError}</span><button className="icon-button" onClick={() => { setError(null); setScanError(null); clearThemeError(); }} aria-label="Dismiss error"><X size={17} /></button></div>}
 
       {settings ? <section className="settings-pane">
         <div className="page-intro"><p className="eyebrow">YOUR WORKSPACE</p><h1>Settings</h1><p>Manage your local games, emulator engines and appearance.</p></div>
